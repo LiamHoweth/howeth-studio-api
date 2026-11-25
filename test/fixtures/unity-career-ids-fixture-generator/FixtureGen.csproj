@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Career ID forms fixture generator: compiles the Unity core Runtime and its test helpers read-only from the Unity checkout
+       and writes test/fixtures/unity-career-ids.jsonl.gz. Build outside both repositories. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <CheckForOverflowUnderflow>false</CheckForOverflowUnderflow>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS0618;NUnit2005;NUnit2006;NUnit2007;NUnit2009;NUnit2010;NUnit2015;NUnit2021;NUnit2045</NoWarn>
+    <StartupObject>FixtureGen.Program</StartupObject>
+    <!-- Pass -p:CorePkg=<Unity checkout>/Packages/com.elevenward.core -->
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(CorePkg)/Runtime/**/*.cs" />
+    <Compile Include="$(CorePkg)/Tests/**/*.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="NUnit" Version="3.14.0" />
+  </ItemGroup>
+</Project>

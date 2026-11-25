@@ -1,7 +1,12 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { createElevenwardFeaturesDatabase } from "./elevenwardFeaturesDatabase.js";
-import { leaderboardSubmissionFromSync, sha256 } from "./elevenwardValidation.js";
+import { createElevenwardFranchiseDatabase } from "./elevenwardFranchiseDatabase.js";
+import { rankedSubmissionFromSync, sha256 } from "./elevenwardValidation.js";
+import { RANKED_RULES_VERSIONS, rankedCareerAllowed } from "./elevenwardRules.js";
+import { rulesDowngradeRefusal, slotAccessRefusal } from "./elevenwardClientGate.js";
+import { accountIdCandidates } from "./elevenwardRevenueCat.js";
+import { RETENTION_PURGES } from "./elevenwardRetention.js";
 
 const { Pool } = pg;
 
@@ -73,6 +78,129 @@ async function accountSharingEnabled(client, accountId) {
   return result.rows[0]?.leaderboard_sharing_enabled === true;
 }
 
+// RevenueCat customers can be anonymous (`$RCAnonymousID:`) or carry several
+// aliases. Resolve the first app user ID, in RevenueCat's own order, that is an
+// existing Elevenward account. Locks the account first, like every account write.
+async function resolveRevenueCatAccount(client, appUserIds) {
+  const candidates = accountIdCandidates(appUserIds);
+  if (!candidates.length) return null;
+  const found = await client.query(
+    "SELECT id::text AS id FROM elevenward.accounts WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE",
+    [candidates]
+  );
+  const existing = new Set(found.rows.map((row) => row.id));
+  return candidates.find((id) => existing.has(id)) ?? null;
+}
+
+// Applies one entitlement change unless a newer RevenueCat event already set
+// this entitlement. A store transaction belongs to exactly one customer, so any
+// other row holding it (for example before a transfer) is released.
+async function applyEntitlementChange(client, accountId, change) {
+  const eventAt = change.eventAt ?? new Date().toISOString();
+  const current = await client.query(
+    "SELECT last_event_at FROM elevenward.entitlements WHERE account_id=$1 AND entitlement_id=$2 FOR UPDATE",
+    [accountId, change.entitlementId]
+  );
+  const lastEventAt = current.rows[0]?.last_event_at;
+  if (lastEventAt && new Date(lastEventAt).getTime() > new Date(eventAt).getTime()) return "stale";
+  await client.query(
+    `DELETE FROM elevenward.entitlements
+     WHERE source_store=$1 AND transaction_id=$2 AND NOT (account_id=$3 AND entitlement_id=$4)`,
+    [change.sourceStore, change.transactionId, accountId, change.entitlementId]
+  );
+  await client.query(
+    `INSERT INTO elevenward.entitlements
+       (account_id, entitlement_id, product_id, source_store, transaction_id, state, purchased_at, last_event_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+     ON CONFLICT (account_id, entitlement_id) DO UPDATE SET
+       product_id=EXCLUDED.product_id, source_store=EXCLUDED.source_store,
+       transaction_id=EXCLUDED.transaction_id, state=EXCLUDED.state,
+       purchased_at=COALESCE(EXCLUDED.purchased_at, elevenward.entitlements.purchased_at),
+       last_event_at=EXCLUDED.last_event_at,
+       updated_at=now()`,
+    [accountId, change.entitlementId, change.productId, change.sourceStore,
+      change.transactionId, change.state, change.purchasedAt, eventAt]
+  );
+  return "applied";
+}
+
+/** True when any account-shaped ID matches a hashed deletion audit (the account was deleted). */
+async function revenueCatIdsWereDeleted(client, appUserIds) {
+  const hashes = accountIdCandidates(appUserIds).map((id) => createHash("sha256").update(id).digest("hex"));
+  if (!hashes.length) return false;
+  const found = await client.query(
+    "SELECT 1 FROM elevenward.deletion_audits WHERE account_id_hash = ANY($1::text[]) LIMIT 1",
+    [hashes]
+  );
+  return found.rowCount > 0;
+}
+
+async function insertPendingRevenueCatEvent(client, eventId, appUserIds, change) {
+  await client.query(
+    `INSERT INTO elevenward.revenuecat_pending_events
+       (event_id, app_user_ids, entitlement_id, product_id, source_store, transaction_id, state, purchased_at, event_at)
+     VALUES ($1,$2::text[],$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (event_id) DO NOTHING`,
+    [eventId, appUserIds.slice(0, 100), change.entitlementId, change.productId, change.sourceStore,
+      change.transactionId, change.state, change.purchasedAt, change.eventAt ?? new Date().toISOString()]
+  );
+}
+
+async function applyPendingRevenueCatEvents(client, accountId, appUserIds) {
+  const pending = await client.query(
+    "DELETE FROM elevenward.revenuecat_pending_events WHERE app_user_ids && $1::text[] RETURNING *",
+    [appUserIds]
+  );
+  const rows = pending.rows.sort((a, b) => new Date(a.event_at) - new Date(b.event_at));
+  for (const row of rows) {
+    await applyEntitlementChange(client, accountId, {
+      entitlementId: row.entitlement_id,
+      productId: row.product_id,
+      sourceStore: row.source_store,
+      transactionId: row.transaction_id,
+      state: row.state,
+      purchasedAt: row.purchased_at,
+      eventAt: new Date(row.event_at).toISOString()
+    });
+  }
+  return rows.length;
+}
+
+// Removes every account-owned row (FK cascades), keeps a hashed audit, and enqueues
+// provider revocation in the same transaction so a provider outage can never
+// block or roll back the deletion.
+async function deleteAccountRecords(client, accountId, accountIdHash, method) {
+  const locked = await client.query("SELECT id FROM elevenward.accounts WHERE id=$1 FOR UPDATE", [accountId]);
+  if (!locked.rowCount) return { deleted: false, jobIds: [] };
+  const tokens = await client.query(
+    `SELECT apple_refresh_token_ciphertext FROM elevenward.auth_identities
+     WHERE account_id=$1 AND provider='apple' AND apple_refresh_token_ciphertext IS NOT NULL`,
+    [accountId]
+  );
+  const audit = await client.query(
+    "INSERT INTO elevenward.deletion_audits (account_id_hash, method) VALUES ($1,$2) RETURNING id",
+    [accountIdHash, method]
+  );
+  const jobs = [
+    ...tokens.rows.map((row) => ["apple_refresh_token", row.apple_refresh_token_ciphertext]),
+    ["revenuecat_customer", accountId]
+  ];
+  const jobIds = [];
+  for (const [kind, payload] of jobs) {
+    const job = await client.query(
+      `INSERT INTO elevenward.provider_revocation_jobs (deletion_audit_id, kind, payload)
+       VALUES ($1,$2,$3) RETURNING id`,
+      [audit.rows[0].id, kind, payload]
+    );
+    jobIds.push(job.rows[0].id);
+  }
+  await client.query(
+    "DELETE FROM elevenward.revenuecat_pending_events WHERE $1 = ANY(app_user_ids)",
+    [accountId]
+  );
+  await client.query("DELETE FROM elevenward.accounts WHERE id=$1", [accountId]);
+  return { deleted: true, jobIds };
+}
+
 export function createElevenwardDatabase(connectionString = process.env.DATABASE_URL) {
   const pool = connectionString ? new Pool({ connectionString }) : null;
   const requirePool = () => {
@@ -83,6 +211,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
   return {
     configured: Boolean(pool),
     ...createElevenwardFeaturesDatabase(requirePool),
+    ...createElevenwardFranchiseDatabase(requirePool),
 
     async ping() {
       if (!pool) return false;
@@ -90,7 +219,14 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       return true;
     },
 
-    async createAccountSession({ identity, tokenHash, expiresAt }) {
+    // Names recorded by scripts/migrate.js; compared with the image's migrations/.
+    async appliedMigrations() {
+      if (!pool) return null;
+      const result = await pool.query("SELECT name FROM schema_migrations ORDER BY name");
+      return result.rows.map((row) => row.name);
+    },
+
+    async createAccountSession({ identity, tokenHash, expiresAt, installIdHash = null }) {
       const client = await requirePool().connect();
       try {
         await client.query("BEGIN");
@@ -131,8 +267,8 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
           email = updated.rows[0]?.verified_email ?? email;
         }
         await client.query(
-          "INSERT INTO elevenward.sessions (account_id, token_hash, expires_at) VALUES ($1,$2,$3)",
-          [accountId, tokenHash, expiresAt]
+          "INSERT INTO elevenward.sessions (account_id, token_hash, expires_at, install_id_hash) VALUES ($1,$2,$3,$4)",
+          [accountId, tokenHash, expiresAt, installIdHash]
         );
         const account = await client.query(
           `SELECT alias, public_profile_id, public_username, username_updated_at,
@@ -149,12 +285,22 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       }
     },
 
-    async findAccountBySessionTokenHash(tokenHash) {
+    // installIdHash: SHA-256 of the request's x-elevenward-install, or null when absent. A session bound to an
+    // install (migration 015) is revoked, never extended, when presented without its own install ID; an unbound
+    // session ignores the header.
+    async findAccountBySessionTokenHash(tokenHash, installIdHash = null) {
       const result = await requirePool().query(
-        `WITH active AS (
+        `WITH foreign_install AS (
+           UPDATE elevenward.sessions
+           SET revoked_at = now()
+           WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+             AND install_id_hash IS NOT NULL AND install_id_hash IS DISTINCT FROM $2
+           RETURNING id
+         ), active AS (
            UPDATE elevenward.sessions
            SET last_seen_at = now(), expires_at = now() + interval '90 days'
            WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+             AND (install_id_hash IS NULL OR install_id_hash = $2)
            RETURNING account_id, expires_at
          )
          SELECT a.id, a.alias, a.public_profile_id, a.public_username,
@@ -163,7 +309,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
          FROM active JOIN elevenward.accounts a ON a.id = active.account_id
          JOIN elevenward.auth_identities i ON i.account_id = a.id
          ORDER BY i.last_login_at DESC LIMIT 1`,
-        [tokenHash]
+        [tokenHash, installIdHash]
       );
       return result.rows[0] ?? null;
     },
@@ -194,7 +340,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
              FROM elevenward.career_slots WHERE account_id=$1 ORDER BY slot_index`, [accountId]
           );
           for (const row of slots.rows) {
-            const projected = leaderboardSubmissionFromSync({
+            const projected = rankedSubmissionFromSync({
               careerId: row.career_id, position: row.position, difficulty: row.difficulty,
               rulesVersion: row.rules_version, seed: Number(row.seed), checksum: row.checksum,
               snapshot: row.snapshot
@@ -360,7 +506,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       return result.rows.map(slotResponse);
     },
 
-    async syncCareer(accountId, request) {
+    async syncCareer(accountId, request, { supports = null } = {}) {
       const client = await requirePool().connect();
       try {
         await client.query("BEGIN");
@@ -377,7 +523,12 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
             throw error;
           }
           await client.query("COMMIT");
-          return { replay: true, status: replay.rows[0].response_status, body: replay.rows[0].response_body };
+          // The saved receipt stays idempotent; only a public-ranking claim the
+          // ranked policy no longer allows is suppressed.
+          const cachedBody = replay.rows[0].response_body;
+          const body = cachedBody?.leaderboardPublished === true && !rankedCareerAllowed(request.rulesVersion, request.snapshot)
+            ? { ...cachedBody, leaderboardPublished: false } : cachedBody;
+          return { replay: true, status: replay.rows[0].response_status, body };
         }
 
         const pending = await client.query(
@@ -385,6 +536,19 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
            WHERE account_id = $1 AND slot_index = $2 AND status = 'pending' FOR UPDATE`,
           [accountId, request.slotIndex]
         );
+        const currentResult = await client.query(
+          `SELECT * FROM elevenward.career_slots
+           WHERE account_id = $1 AND slot_index = $2 FOR UPDATE`,
+          [accountId, request.slotIndex]
+        );
+        const current = currentResult.rows[0];
+        // Never expose or overwrite a career this client cannot execute. Not
+        // cached: the same request succeeds once the client is updated.
+        const refusal = slotAccessRefusal(supports, { current, pending: pending.rows[0] });
+        if (refusal) {
+          await client.query("COMMIT");
+          return { status: refusal.status, body: { ...refusal.body } };
+        }
         if (pending.rowCount) {
           const body = { conflict: conflictResponse(pending.rows[0]) };
           await client.query(
@@ -397,12 +561,6 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
           return { status: 409, body };
         }
 
-        const currentResult = await client.query(
-          `SELECT * FROM elevenward.career_slots
-           WHERE account_id = $1 AND slot_index = $2 FOR UPDATE`,
-          [accountId, request.slotIndex]
-        );
-        const current = currentResult.rows[0];
         if ((current && Number(current.revision) !== request.baseRevision) || (!current && request.baseRevision !== 0)) {
           const conflictResult = await client.query(
             `INSERT INTO elevenward.sync_conflicts
@@ -421,6 +579,12 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
           );
           await client.query("COMMIT");
           return { status: 409, body };
+        }
+
+        const downgrade = rulesDowngradeRefusal(current, request);
+        if (downgrade) {
+          await client.query("COMMIT");
+          return { status: downgrade.status, body: { ...downgrade.body } };
         }
 
         const revision = Number(current?.revision ?? 0) + 1;
@@ -448,7 +612,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
             JSON.stringify(request.snapshot), revision, request.updatedAt]
         );
         const projected = request.publishLeaderboard && sharingEnabled
-          ? leaderboardSubmissionFromSync(request) : null;
+          ? rankedSubmissionFromSync(request) : null;
         const body = { slot: slotResponse(saved.rows[0]), leaderboardPublished: Boolean(projected) };
         if (current && current.career_id !== request.careerId) {
           await replaceLeaderboardSubmission(client, accountId, current.career_id, null);
@@ -481,7 +645,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       return result.rows.map(conflictResponse);
     },
 
-    async resolveConflict(accountId, slotIndex, conflictId, choice, publishLeaderboard, metadataForSnapshot, latestLocalSnapshot, expectedRemoteRevision = null) {
+    async resolveConflict(accountId, slotIndex, conflictId, choice, publishLeaderboard, metadataForSnapshot, latestLocalSnapshot, expectedRemoteRevision = null, { supports = null } = {}) {
       const client = await requirePool().connect();
       try {
         await client.query("BEGIN");
@@ -497,9 +661,15 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
         }
         const conflict = result.rows[0];
         const existing = await client.query(
-          "SELECT career_id, revision, checksum FROM elevenward.career_slots WHERE account_id=$1 AND slot_index=$2 FOR UPDATE",
+          "SELECT career_id, rules_version, revision, checksum, snapshot FROM elevenward.career_slots WHERE account_id=$1 AND slot_index=$2 FOR UPDATE",
           [accountId, slotIndex]
         );
+        const refusal = slotAccessRefusal(supports, { current: existing.rows[0], pending: conflict });
+        if (refusal) {
+          const error = new Error(refusal.body.error);
+          error.refusal = refusal;
+          throw error;
+        }
         const currentRevision = Number(existing.rows[0]?.revision ?? 0);
         const unchangedRemote = existing.rows[0]
           ? conflict.remote_snapshot != null && existing.rows[0].checksum === sha256(conflict.remote_snapshot)
@@ -536,6 +706,12 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
           } else {
             const local = metadataForSnapshot(selectedLocal);
             if (!local) throw new Error("Conflict contains an invalid local snapshot");
+            const downgrade = rulesDowngradeRefusal(existing.rows[0], local);
+            if (downgrade) {
+              const error = new Error(downgrade.body.error);
+              error.refusal = downgrade;
+              throw error;
+            }
             await client.query(
             `INSERT INTO elevenward.career_slots
                (account_id, slot_index, career_id, schema_version, rules_version, content_version,
@@ -577,7 +753,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
           };
           await replaceLeaderboardSubmission(
             client, accountId, row.career_id,
-            publishLeaderboard && sharingEnabled ? leaderboardSubmissionFromSync(sync) : null
+            publishLeaderboard && sharingEnabled ? rankedSubmissionFromSync(sync) : null
           );
         }
         await client.query("COMMIT");
@@ -590,7 +766,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       }
     },
 
-    async deleteCareerSlot(accountId, slotIndex, baseRevision) {
+    async deleteCareerSlot(accountId, slotIndex, baseRevision, { supports = null } = {}) {
       const client = await requirePool().connect();
       try {
         await client.query("BEGIN");
@@ -600,16 +776,21 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
           "SELECT * FROM elevenward.sync_conflicts WHERE account_id=$1 AND slot_index=$2 AND status='pending' FOR UPDATE",
           [accountId, slotIndex]
         );
-        if (pending.rowCount) {
-          await client.query("COMMIT");
-          return { status: 409, body: { conflict: conflictResponse(pending.rows[0]) } };
-        }
         const currentResult = await client.query(
           `SELECT * FROM elevenward.career_slots
            WHERE account_id=$1 AND slot_index=$2 FOR UPDATE`,
           [accountId, slotIndex]
         );
         const current = currentResult.rows[0];
+        const refusal = slotAccessRefusal(supports, { current, pending: pending.rows[0] });
+        if (refusal) {
+          await client.query("COMMIT");
+          return { status: refusal.status, body: { ...refusal.body } };
+        }
+        if (pending.rowCount) {
+          await client.query("COMMIT");
+          return { status: 409, body: { conflict: conflictResponse(pending.rows[0]) } };
+        }
         if (!current) {
           await client.query("COMMIT");
           return { status: 204, body: null };
@@ -670,7 +851,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
           await client.query("ROLLBACK");
           return { status: "stale" };
         }
-        const projected = leaderboardSubmissionFromSync({
+        const projected = rankedSubmissionFromSync({
           careerId: row.career_id, position: row.position, difficulty: row.difficulty,
           rulesVersion: row.rules_version, seed: Number(row.seed), checksum: row.checksum,
           snapshot: row.snapshot
@@ -706,8 +887,9 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
          JOIN elevenward.career_slots c ON c.account_id=s.account_id AND c.career_id=s.career_id
          WHERE s.position=$1 AND s.difficulty=$2 AND s.rules_version=$3 AND s.accepted=true
            AND a.leaderboard_sharing_enabled=true
+           AND s.rules_version = ANY($5::text[]) AND c.rules_version = ANY($5::text[])
          ORDER BY s.legacy_score DESC, s.updated_at ASC, s.id ASC LIMIT $4`,
-        [position, difficulty, rulesVersion, limit]
+        [position, difficulty, rulesVersion, limit, [...RANKED_RULES_VERSIONS]]
       );
       return result.rows;
     },
@@ -721,6 +903,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       return result.rows;
     },
 
+    /** Processes a classified webhook event (see classifyRevenueCatEvent) idempotently by event ID. */
     async processRevenueCatEvent(event, payloadChecksum) {
       const client = await requirePool().connect();
       try {
@@ -731,33 +914,90 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
           [event.eventId, event.eventType, payloadChecksum]
         );
         if (!receipt.rowCount) {
+          const existing = await client.query("SELECT outcome FROM elevenward.webhook_receipts WHERE event_id=$1", [event.eventId]);
           await client.query("COMMIT");
-          return { duplicate: true };
+          return { duplicate: true, outcome: existing.rows[0]?.outcome ?? null };
+        }
+        let outcome;
+        if (event.kind === "ignored") {
+          outcome = `ignored:${event.reason}`;
+        } else if (event.kind === "transfer") {
+          const sources = accountIdCandidates(event.from);
+          const target = await resolveRevenueCatAccount(client, event.to);
+          // Purchases moved to a deleted account's ID leave their source but are never
+          // stored again, so nothing names the deleted account.
+          const targetDeleted = !target && await revenueCatIdsWereDeleted(client, event.to);
+          const sourceAccounts = sources.length
+            ? (await client.query(
+              "SELECT id::text AS id FROM elevenward.accounts WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE",
+              [sources]
+            )).rows.map((row) => row.id).filter((id) => id !== target)
+            : [];
+          for (const sourceAccount of sourceAccounts) {
+            const moved = await client.query(
+              "DELETE FROM elevenward.entitlements WHERE account_id=$1 RETURNING *",
+              [sourceAccount]
+            );
+            for (const row of moved.rows) {
+              const change = {
+                entitlementId: row.entitlement_id,
+                productId: row.product_id,
+                sourceStore: row.source_store,
+                transactionId: row.transaction_id,
+                state: row.state,
+                purchasedAt: row.purchased_at,
+                eventAt: event.eventAt
+              };
+              if (target) await applyEntitlementChange(client, target, change);
+              else if (!targetDeleted) await insertPendingRevenueCatEvent(client, `${event.eventId}:${row.entitlement_id}`, event.to, change);
+            }
+          }
+          if (targetDeleted) {
+            await client.query("DELETE FROM elevenward.revenuecat_pending_events WHERE app_user_ids && $1::text[]", [event.from]);
+            outcome = "ignored:deleted_account";
+          } else {
+            await client.query(
+              `UPDATE elevenward.revenuecat_pending_events SET app_user_ids = (
+                 SELECT array_agg(id) FROM (SELECT DISTINCT id FROM unnest(app_user_ids || $2::text[]) id LIMIT 100) ids
+               ) WHERE app_user_ids && $1::text[]`,
+              [event.from, event.to]
+            );
+            if (target) await applyPendingRevenueCatEvents(client, target, event.to);
+            outcome = target ? "transferred" : "transferred_unlinked";
+          }
+        } else {
+          const accountId = await resolveRevenueCatAccount(client, event.appUserIds);
+          if (!accountId && await revenueCatIdsWereDeleted(client, event.appUserIds)) {
+            // Never re-create purchase data for an account that was deleted.
+            outcome = "ignored:deleted_account";
+          } else if (!accountId) {
+            await insertPendingRevenueCatEvent(client, event.eventId, event.appUserIds, event);
+            outcome = "pending_unlinked";
+          } else {
+            await applyPendingRevenueCatEvents(client, accountId, event.appUserIds);
+            outcome = await applyEntitlementChange(client, accountId, event);
+          }
         }
         await client.query(
-          `INSERT INTO elevenward.entitlements
-             (account_id, entitlement_id, product_id, source_store, transaction_id, state, purchased_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7)
-           ON CONFLICT (account_id, entitlement_id) DO UPDATE SET
-             product_id=EXCLUDED.product_id, source_store=EXCLUDED.source_store,
-             transaction_id=EXCLUDED.transaction_id, state=EXCLUDED.state,
-             purchased_at=COALESCE(EXCLUDED.purchased_at, elevenward.entitlements.purchased_at),
-             updated_at=now()`,
-          [event.accountId, event.entitlementId, event.productId, event.sourceStore,
-            event.transactionId, event.state, event.purchasedAt]
-        );
-        await client.query(
-          "UPDATE elevenward.webhook_receipts SET processed_at=now() WHERE event_id=$1",
-          [event.eventId]
+          "UPDATE elevenward.webhook_receipts SET processed_at=now(), outcome=$2 WHERE event_id=$1",
+          [event.eventId, outcome]
         );
         await client.query("COMMIT");
-        return { duplicate: false };
+        return { duplicate: false, outcome };
       } catch (error) {
         await client.query("ROLLBACK");
         throw error;
       } finally {
         client.release();
       }
+    },
+
+    async recordWebhookFailure({ eventId = null, eventType = null, reason }) {
+      await requirePool().query(
+        "INSERT INTO elevenward.webhook_failures (event_id, event_type, reason) VALUES ($1,$2,$3)",
+        [typeof eventId === "string" ? eventId.slice(0, 200) : null,
+          typeof eventType === "string" ? eventType.slice(0, 80) : null, reason]
+      );
     },
 
     async setAnalyticsConsent(accountId, consent) {
@@ -771,15 +1011,18 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       return result.rows[0];
     },
 
-    async insertAnalyticsEvents(accountId, events) {
+    async insertAnalyticsEvents(accountId, events, { policyVersions = null } = {}) {
       const client = await requirePool().connect();
       try {
         await client.query("BEGIN");
         const consent = await client.query(
-          "SELECT state FROM elevenward.analytics_consents WHERE account_id=$1",
+          "SELECT state, policy_version FROM elevenward.analytics_consents WHERE account_id=$1",
           [accountId]
         );
-        if (consent.rows[0]?.state !== "granted") {
+        const row = consent.rows[0];
+        // A grant recorded under a policy version that is no longer listed does
+        // not authorize events; the client must ask again under the current one.
+        if (row?.state !== "granted" || (Array.isArray(policyVersions) && !policyVersions.includes(row.policy_version))) {
           await client.query("COMMIT");
           return { consent: false, accepted: 0 };
         }
@@ -841,13 +1084,9 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
           await client.query("ROLLBACK");
           return false;
         }
-        await client.query(
-          "INSERT INTO elevenward.deletion_audits (account_id_hash, method) VALUES ($1,'web')",
-          [accountIdHash]
-        );
-        await client.query("DELETE FROM elevenward.accounts WHERE id=$1", [accountId]);
+        const result = await deleteAccountRecords(client, accountId, accountIdHash, "web");
         await client.query("COMMIT");
-        return true;
+        return result.deleted ? result : false;
       } catch (error) {
         await client.query("ROLLBACK");
         throw error;
@@ -860,12 +1099,9 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       const client = await requirePool().connect();
       try {
         await client.query("BEGIN");
-        await client.query(
-          "INSERT INTO elevenward.deletion_audits (account_id_hash, method) VALUES ($1,'app')",
-          [accountIdHash]
-        );
-        await client.query("DELETE FROM elevenward.accounts WHERE id=$1", [accountId]);
+        const result = await deleteAccountRecords(client, accountId, accountIdHash, "app");
         await client.query("COMMIT");
+        return result;
       } catch (error) {
         await client.query("ROLLBACK");
         throw error;
@@ -874,16 +1110,51 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       }
     },
 
+    /** Leases one due revocation job (or one of `ids`) so concurrent workers never double-run it. */
+    async claimRevocationJob({ ids = null, leaseSeconds = 600 } = {}) {
+      const result = await requirePool().query(
+        `UPDATE elevenward.provider_revocation_jobs
+         SET attempts = attempts + 1, next_attempt_at = now() + make_interval(secs => $2)
+         WHERE id = (
+           SELECT id FROM elevenward.provider_revocation_jobs
+           WHERE status='pending' AND next_attempt_at <= now() AND ($1::uuid[] IS NULL OR id = ANY($1::uuid[]))
+           ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT 1
+         )
+         RETURNING id, kind, payload, attempts, created_at`,
+        [ids, leaseSeconds]
+      );
+      return result.rows[0] ?? null;
+    },
+
+    async finishRevocationJob(id, status, error = null) {
+      await requirePool().query(
+        `UPDATE elevenward.provider_revocation_jobs
+         SET status=$2, payload=NULL, finished_at=now(), last_error=$3
+         WHERE id=$1 AND status='pending'`,
+        [id, status, error]
+      );
+    },
+
+    async rescheduleRevocationJob(id, error, delaySeconds) {
+      await requirePool().query(
+        `UPDATE elevenward.provider_revocation_jobs
+         SET last_error=$2, next_attempt_at = now() + make_interval(secs => $3)
+         WHERE id=$1 AND status='pending'`,
+        [id, error, delaySeconds]
+      );
+    },
+
     async createContentRelease(release) {
       const result = await requirePool().query(
         `INSERT INTO elevenward.content_releases
            (release_version, min_client_version, max_client_version, checksum, locales,
-            object_key, public_url, signature, manifest, validation_report)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb)
+            object_key, public_url, signature, manifest, validation_report, key_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11)
          RETURNING *`,
         [release.releaseVersion, release.minClientVersion, release.maxClientVersion,
           release.checksum, release.locales, release.objectKey, release.publicUrl,
-          release.signature, JSON.stringify(release.manifest), JSON.stringify(release.validationReport)]
+          release.signature, JSON.stringify(release.manifest), JSON.stringify(release.validationReport),
+          release.keyId ?? null]
       );
       return result.rows[0];
     },
@@ -968,7 +1239,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
     async listContentReleases() {
       const result = await requirePool().query(
         `SELECT release_version, min_client_version, max_client_version, checksum, locales,
-                object_key, public_url, signature, manifest, validation_report, status,
+                object_key, public_url, signature, key_id, manifest, validation_report, status,
                 created_at, published_at, rolled_back_at
          FROM elevenward.content_releases ORDER BY created_at DESC LIMIT 100`
       );
@@ -1000,7 +1271,18 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
            (SELECT count(*)::int FROM elevenward.webhook_receipts
              WHERE processed_at IS NULL) AS unprocessed_webhooks,
            (SELECT release_version FROM elevenward.content_releases
-             WHERE status='published' ORDER BY published_at DESC LIMIT 1) AS published_release`
+             WHERE status='published' ORDER BY published_at DESC LIMIT 1) AS published_release,
+           (SELECT count(*)::int FROM elevenward.webhook_failures
+             WHERE created_at > now()-interval '24 hours') AS webhook_failures_24h,
+           (SELECT count(*)::int FROM elevenward.revenuecat_pending_events) AS unlinked_purchase_events,
+           (SELECT count(*)::int FROM elevenward.provider_revocation_jobs
+             WHERE status='pending') AS pending_provider_revocations,
+           (SELECT count(*)::int FROM elevenward.provider_revocation_jobs
+             WHERE status='abandoned' AND finished_at > now()-interval '30 days') AS abandoned_provider_revocations_30d,
+           (SELECT last_finished_at FROM elevenward.maintenance_runs
+             WHERE job='retention_purge') AS last_retention_purge_at,
+           (SELECT last_ok FROM elevenward.maintenance_runs
+             WHERE job='retention_purge') AS last_retention_purge_ok`
       );
       const row = result.rows[0];
       return {
@@ -1011,7 +1293,13 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
         activeEntitlements: Number(row.active_entitlements),
         analyticsEvents24h: Number(row.analytics_events_24h),
         unprocessedWebhooks: Number(row.unprocessed_webhooks),
-        publishedRelease: row.published_release ?? null
+        publishedRelease: row.published_release ?? null,
+        webhookFailures24h: Number(row.webhook_failures_24h),
+        unlinkedPurchaseEvents: Number(row.unlinked_purchase_events),
+        pendingProviderRevocations: Number(row.pending_provider_revocations),
+        abandonedProviderRevocations30d: Number(row.abandoned_provider_revocations_30d),
+        lastRetentionPurgeAt: row.last_retention_purge_at ? new Date(row.last_retention_purge_at).toISOString() : null,
+        lastRetentionPurgeOk: row.last_retention_purge_ok ?? null
       };
     },
 
@@ -1030,22 +1318,39 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       }));
     },
 
+    /** Runs every scheduled purge in RETENTION_POLICY once across all replicas and records the run. */
     async purgeExpiredData() {
-      if (!pool) return { sessions: 0, idempotencyKeys: 0, analyticsEvents: 0, deletionChallenges: 0, staffActions: 0 };
+      if (!pool) return { skipped: "not_configured" };
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        const sessions = await client.query(
-          "DELETE FROM elevenward.sessions WHERE expires_at < now() OR revoked_at < now()-interval '30 days'"
+        const lock = await client.query("SELECT pg_try_advisory_xact_lock(hashtext('elevenward_retention_purge')) AS acquired");
+        if (!lock.rows[0].acquired) {
+          await client.query("COMMIT");
+          return { skipped: "already_running" };
+        }
+        await client.query(
+          `INSERT INTO elevenward.maintenance_runs (job, last_started_at) VALUES ('retention_purge', now())
+           ON CONFLICT (job) DO UPDATE SET last_started_at = now()`
         );
-        const keys = await client.query("DELETE FROM elevenward.idempotency_keys WHERE expires_at < now()");
-        const events = await client.query("DELETE FROM elevenward.analytics_events WHERE occurred_at < now()-interval '13 months'");
-        const challenges = await client.query("DELETE FROM elevenward.deletion_challenges WHERE expires_at < now()");
-        const staffActions = await client.query("DELETE FROM elevenward.staff_actions WHERE created_at < now()-interval '24 months'");
+        const counts = {};
+        for (const entry of RETENTION_PURGES) {
+          counts[entry.id] = (await client.query(entry.purge)).rowCount;
+        }
+        await client.query(
+          `UPDATE elevenward.maintenance_runs
+           SET last_finished_at = now(), last_ok = true, last_counts = $1::jsonb WHERE job = 'retention_purge'`,
+          [JSON.stringify(counts)]
+        );
         await client.query("COMMIT");
-        return { sessions: sessions.rowCount, idempotencyKeys: keys.rowCount, analyticsEvents: events.rowCount, deletionChallenges: challenges.rowCount, staffActions: staffActions.rowCount };
+        return counts;
       } catch (error) {
         await client.query("ROLLBACK");
+        await pool.query(
+          `INSERT INTO elevenward.maintenance_runs (job, last_started_at, last_finished_at, last_ok)
+           VALUES ('retention_purge', now(), now(), false)
+           ON CONFLICT (job) DO UPDATE SET last_finished_at = now(), last_ok = false`
+        ).catch(() => {});
         throw error;
       } finally {
         client.release();

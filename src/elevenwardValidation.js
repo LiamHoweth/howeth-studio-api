@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { validateCareerFeatures, modernRoleContribution } from "./elevenwardDurableValidation.js";
+import { validateCareerFeatures, modernRoleContribution, PLAYED_MATCH_MAX_GOALS } from "./elevenwardDurableValidation.js";
+import {
+  MODERN_RULES_VERSIONS,
+  PLAYED_MATCH_RULES_VERSIONS,
+  careerIdentifier,
+  knownRulesVersion,
+  rankedCareerAllowed
+} from "./elevenwardRules.js";
 
 export const ELEVENWARD_POSITIONS = new Set(["striker", "winger", "midfielder", "defender"]);
 export const ELEVENWARD_DIFFICULTIES = new Set(["story", "balanced", "elite"]);
@@ -13,7 +20,7 @@ export const ELEVENWARD_ENTITLEMENTS = new Set([
 ]);
 export const ELEVENWARD_LOCALES = ["en", "es", "pt-BR", "fr"];
 
-const ELEVENWARD_PRODUCTS = new Map([
+export const ELEVENWARD_PRODUCTS = new Map([
   ["extra_career_slots", "com.howethstudio.elevenward.extra_slots"],
   ["supporter_pack", "com.howethstudio.elevenward.supporter_pack"],
   ["vip_starter_pack", "com.howethstudio.elevenward.vip"],
@@ -89,9 +96,12 @@ export function validateSyncRequest(slotParam, body) {
   const baseRevision = int(body.baseRevision, 0, Number.MAX_SAFE_INTEGER);
   const idempotencyKey = uuid(body.idempotencyKey);
   const snapshot = body.snapshot;
-  const careerId = uuid(snapshot.careerId ?? snapshot.id);
+  // Flutter writes `id`, the Unity core writes `careerId`; both must be canonical
+  // UUIDs (a Unity "career-<hex>" career is re-identified on the device first).
+  const careerId = careerIdentifier(snapshot.careerId ?? snapshot.id);
   const schemaVersion = int(snapshot.schemaVersion, 1, 1000);
-  const rulesVersion = cleanText(snapshot.rulesVersion, 1, 64);
+  // Only reviewed, executable rules IDs; never a free-form label.
+  const rulesVersion = knownRulesVersion(snapshot.rulesVersion);
   const contentVersion = cleanText(snapshot.contentVersion, 1, 64);
   const position = cleanText(snapshot?.player?.position, 1, 32)?.toLowerCase();
   const rawDifficulty = cleanText(snapshot.difficulty, 1, 32)?.toLowerCase();
@@ -138,16 +148,26 @@ const OVERALL_WEIGHTS = {
   defender: { defending: .27, strength: .19, composure: .15, passing: .11, pace: .10, stamina: .09, technique: .06, finishing: .03 }
 };
 
+// Career goal and assist totals: simulated weeks score at most 8 per match, a
+// played week (2026.6/2026.7) at most PLAYED_MATCH_MAX_GOALS.
+function careerCountCeiling(rulesVersion) {
+  return PLAYED_MATCH_RULES_VERSIONS.has(rulesVersion) ? 800 * PLAYED_MATCH_MAX_GOALS : 5000;
+}
+
 // Read only bounded career aggregates from the saved snapshot. The server never
 // uses a separately supplied leaderboard score or a player's free-text name.
+// The score is C# CareerLifecycle.CalculateLegacyVerdict / Dart
+// calculateLegacyVerdict: integer contributions summed first, then the average
+// rating and the role contributions, rounded once.
 export function leaderboardSubmissionFromSync(sync) {
   const snapshot = sync.snapshot;
   const player = snapshot.player;
   const history = snapshot.seasonHistory;
   if (!object(player) || !object(player.attributes) || !Array.isArray(history) || history.length > 20) return null;
+  const countCeiling = careerCountCeiling(sync.rulesVersion);
   const appearances = int(player.appearances, 0, 800);
-  const goals = int(player.goals, 0, 5000);
-  const assists = int(player.assists, 0, 5000);
+  const goals = int(player.goals, 0, countCeiling);
+  const assists = int(player.assists, 0, countCeiling);
   const reputation = int(player.reputation, 0, 100);
   if ([appearances, goals, assists, reputation].some((value) => value == null)) return null;
   let weightedOverall = 0;
@@ -170,7 +190,7 @@ export function leaderboardSubmissionFromSync(sync) {
   if (currentSeason == null) return null;
   const seasons = Math.min(20, Math.max(1, history.length, currentSeason));
   if (!validateCareerFeatures(snapshot)) return null;
-  const modern = sync.rulesVersion === "2026.5";
+  const modern = MODERN_RULES_VERSIONS.has(sync.rulesVersion);
   const weights = modern ? { striker: [12, 8], winger: [8, 12], midfielder: [5, 12], defender: [5, 6] }[sync.position] : [12, 8];
   const legacyScore = Math.round(
     appearances * 4 + goals * weights[0] + assists * weights[1] + trophies * 180 +
@@ -196,17 +216,27 @@ export function leaderboardSubmissionFromSync(sync) {
     : null;
 }
 
+/**
+ * Simulation-only public boards: the scored submission for a career only when the career may
+ * be ranked (simulation-only rules and no played week), otherwise null.
+ */
+export function rankedSubmissionFromSync(sync) {
+  if (!sync || !rankedCareerAllowed(sync.rulesVersion, sync.snapshot)) return null;
+  return leaderboardSubmissionFromSync(sync);
+}
+
 export function validateLeaderboardSubmission(body) {
   if (!object(body) || !object(body.aggregateMetrics) || !object(body.validationEvidence)) return null;
-  const careerId = uuid(body.careerId);
+  const careerId = careerIdentifier(body.careerId);
   const position = cleanText(body.position, 1, 32)?.toLowerCase();
   const difficulty = cleanText(body.difficulty, 1, 32)?.toLowerCase();
-  const rulesVersion = cleanText(body.rulesVersion, 1, 64);
+  const rulesVersion = knownRulesVersion(body.rulesVersion);
+  const countCeiling = careerCountCeiling(rulesVersion);
   const seasons = int(body.aggregateMetrics.seasons, 1, 20);
   const matches = int(body.aggregateMetrics.matches, 0, 800);
   const legacyScore = int(body.aggregateMetrics.legacyScore, 0, 10_000_000);
-  const goals = int(body.aggregateMetrics.goals ?? 0, 0, 5000);
-  const assists = int(body.aggregateMetrics.assists ?? 0, 0, 5000);
+  const goals = int(body.aggregateMetrics.goals ?? 0, 0, countCeiling);
+  const assists = int(body.aggregateMetrics.assists ?? 0, 0, countCeiling);
   const trophies = int(body.aggregateMetrics.trophies ?? 0, 0, 200);
   const evidenceSeed = int(body.validationEvidence.seed, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
   const finalRevision = int(body.validationEvidence.finalRevision, 1, Number.MAX_SAFE_INTEGER);
@@ -252,11 +282,15 @@ function leaderboardBoostCeiling(boostIdsUsed) {
 }
 
 export function leaderboardRejection(submission) {
+  // Played weeks (2026.6/2026.7) are the user's own line; their per-match
+  // ceilings are the reviewed transport bounds, not the simulation's.
+  const played = PLAYED_MATCH_RULES_VERSIONS.has(submission.rulesVersion);
+  const perMatchCount = played ? PLAYED_MATCH_MAX_GOALS : 8;
   if (submission.matches > submission.seasons * 60) return "matches_exceed_calendar";
-  if (submission.aggregateMetrics.goals > submission.matches * 8) return "goals_exceed_match_bound";
-  if (submission.aggregateMetrics.assists > submission.matches * 8) return "assists_exceed_match_bound";
+  if (submission.aggregateMetrics.goals > submission.matches * perMatchCount) return "goals_exceed_match_bound";
+  if (submission.aggregateMetrics.assists > submission.matches * perMatchCount) return "assists_exceed_match_bound";
   if (submission.aggregateMetrics.trophies > submission.seasons * 5) return "trophies_exceed_season_bound";
-  const baseScoreCeiling = 5000 + submission.matches * 750 + submission.aggregateMetrics.trophies * 10_000;
+  const baseScoreCeiling = 5000 + submission.matches * (played ? 3000 : 750) + submission.aggregateMetrics.trophies * 10_000;
   const scoreCeiling = Math.round(
     baseScoreCeiling * leaderboardBoostCeiling(submission.validationEvidence.boostIdsUsed)
   );
@@ -267,7 +301,7 @@ export function leaderboardRejection(submission) {
 export function validateLeaderboardQuery(query) {
   const position = cleanText(query.position, 1, 32)?.toLowerCase();
   const difficulty = cleanText(query.difficulty, 1, 32)?.toLowerCase();
-  const rulesVersion = cleanText(query.rulesVersion, 1, 64);
+  const rulesVersion = knownRulesVersion(query.rulesVersion);
   const limit = query.limit == null ? 100 : int(Number(query.limit), 1, 100);
   return ELEVENWARD_POSITIONS.has(position) && ELEVENWARD_DIFFICULTIES.has(difficulty) && rulesVersion && limit
     ? { position, difficulty, rulesVersion, limit }
@@ -309,26 +343,6 @@ export function validateAnalytics(body) {
     events.push({ eventId, eventName, occurredAt, properties });
   }
   return events;
-}
-
-export function validateRevenueCatEvent(body) {
-  if (!object(body) || !object(body.event)) return null;
-  const raw = body.event;
-  const eventId = cleanText(raw.id, 1, 200);
-  const eventType = cleanText(raw.type, 1, 80);
-  const appUserId = uuid(raw.app_user_id);
-  const entitlementIds = Array.isArray(raw.entitlement_ids) ? raw.entitlement_ids : [];
-  const entitlementId = entitlementIds.map((item) => cleanText(item, 1, 64)).find((item) => ELEVENWARD_ENTITLEMENTS.has(item));
-  const sourceStore = { APP_STORE: "app_store", PLAY_STORE: "play_store", PROMOTIONAL: "promotional" }[raw.store];
-  const transactionId = cleanText(raw.transaction_id ?? raw.original_transaction_id, 1, 240);
-  const productId = cleanText(raw.product_id, 1, 160);
-  if (!eventId || !eventType || !appUserId || !entitlementId || !sourceStore || !transactionId ||
-      !productId || ELEVENWARD_PRODUCTS.get(entitlementId) !== productId) return null;
-  const state = ["CANCELLATION", "REFUND", "EXPIRATION"].includes(eventType)
-    ? (eventType === "REFUND" ? "refunded" : eventType === "EXPIRATION" ? "expired" : "revoked")
-    : "active";
-  const purchasedAt = Number.isInteger(raw.purchased_at_ms) ? new Date(raw.purchased_at_ms).toISOString() : null;
-  return { eventId, eventType, accountId: appUserId, entitlementId, sourceStore, transactionId, productId, state, purchasedAt };
 }
 
 function translated(record) {

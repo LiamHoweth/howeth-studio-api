@@ -1,0 +1,14 @@
+{
+  "fixture": "unity-career-ids.jsonl.gz",
+  "sha256": "760fc13b0a32f0ac33a9102cadeef441ebadfdfae4f9a42724b6b1527b583b29",
+  "fixtures": 7,
+  "producer": "Unity Elevenward.Core (CareerIds.NewUuidV4/UuidSeed as CareerFlow.Create uses them, CareerSession, CareerLifecycle, CareerSaveStore.ReIdentifyLegacyCareers)",
+  "unityCommit": "b331204",
+  "kinds": {
+    "new": "careers created as CareerFlow.Create does with no pinned seed: careerId = CareerIds.NewUuidV4(), seed = CareerIds.UuidSeed(careerId); the random bytes are pinned for reproducibility",
+    "reid": "career-<hex> careers re-identified by the real store; snapshotJson is the exact slot or Hall of Fame file the store wrote, legacySnapshotJson the bytes it replaced"
+  },
+  "generator": "unity-career-ids-fixture-generator/Program.cs",
+  "regenerate": "git archive <unityCommit> Packages/com.elevenward.core into a scratch folder, copy unity-career-ids-fixture-generator next to it, dotnet build -c Release -p:CorePkg=<scratch>/Packages/com.elevenward.core, run the built FixtureGen.dll with the output path, then update sha256 here",
+  "expected": "expectedLegacyScore is CareerLifecycle.CalculateLegacyVerdict(snapshot).Score computed by the C# core"
+}

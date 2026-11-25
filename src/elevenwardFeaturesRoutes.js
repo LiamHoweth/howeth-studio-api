@@ -9,6 +9,8 @@ import {
   weekDefinition,
 } from "./elevenwardFeaturesValidation.js";
 import { replayWeeklyChallenge } from "./elevenwardChallengeReplay.js";
+import { careerIdentifier, careerIdRefusalReason } from "./elevenwardRules.js";
+import { sendRefusal } from "./elevenwardClientGate.js";
 
 export function installElevenwardFeatureRoutes(
   router,
@@ -65,7 +67,12 @@ export function installElevenwardFeatureRoutes(
     "/career-archives",
     requireAccount,
     wrap(async (req, res) =>
-      res.json({ archives: await database.getCareerArchives(accountId(req)) }),
+      // Withhold archives this client cannot execute (contract v1, section 3).
+      res.json({
+        archives: (await database.getCareerArchives(accountId(req))).filter(
+          (archive) => !req.elevenwardSupports || req.elevenwardSupports(archive.snapshot),
+        ),
+      }),
     ),
   );
   router.post(
@@ -73,8 +80,13 @@ export function installElevenwardFeatureRoutes(
     requireAccount,
     wrap(async (req, res) => {
       const value = validateArchive(req.body);
-      if (!value)
-        return res.status(422).json({ error: "invalid_retired_career" });
+      if (!value) {
+        const snapshot = req.body?.snapshot;
+        return res.status(422).json({
+          error: "invalid_retired_career",
+          ...careerIdRefusalReason(snapshot?.careerId ?? snapshot?.id),
+        });
+      }
       const result = await database.archiveCareer(accountId(req), value);
       const { status, ...body } = result;
       return res.status(status).json(body);
@@ -84,9 +96,16 @@ export function installElevenwardFeatureRoutes(
     "/career-archives/:careerId",
     requireAccount,
     wrap(async (req, res) => {
-      if (!uuidPattern.test(req.params.careerId))
-        return res.status(400).json({ error: "invalid_career_id" });
-      await database.deleteCareerArchive(accountId(req), req.params.careerId);
+      const careerId = careerIdentifier(req.params.careerId);
+      if (!careerId)
+        return res.status(400).json({
+          error: "invalid_career_id",
+          ...careerIdRefusalReason(req.params.careerId),
+        });
+      const refusal = await database.deleteCareerArchive(accountId(req), careerId, {
+        supports: req.elevenwardSupports,
+      });
+      if (refusal) return sendRefusal(req, res, refusal);
       return res.status(204).end();
     }),
   );

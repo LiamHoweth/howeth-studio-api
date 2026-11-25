@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Franchise storage fixture generator: compiles the Unity core Runtime (including Runtime/Franchise~) read-only
+       and writes test/fixtures/unity-franchise-2026.1-2026.4.jsonl.gz. Build outside both repositories. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <CheckForOverflowUnderflow>false</CheckForOverflowUnderflow>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS0618</NoWarn>
+    <StartupObject>FranchiseFixtureGen.Program</StartupObject>
+    <!-- Pass -p:CorePkg=<exported Unity core>/Packages/com.elevenward.core -->
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(CorePkg)/Runtime/**/*.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+</Project>

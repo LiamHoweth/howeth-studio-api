@@ -1,0 +1,11 @@
+{
+  "fixture": "unity-careers-2026.6-2026.7.jsonl.gz",
+  "sha256": "a363f99c44ec036326a8f556d8185469f05b83344c2d5a36c5356a1ba8c3864d",
+  "fixtures": 10,
+  "producer": "Unity Elevenward.Core (CareerSession, WeeklySimulator, CareerPerkProgression, CareerLifecycle)",
+  "unityCommit": "e1b14f7",
+  "unityCoreRuntimeLastChange": "8219137abfd2bbba37f17fc2540ba7ee8b686e6c",
+  "generator": "unity-fixture-generator/Program.cs",
+  "regenerate": "copy unity-fixture-generator to a scratch folder, dotnet build -c Release -p:CorePkg=<Unity checkout>/Packages/com.elevenward.core, run the built FixtureGen.dll with the output path, then update sha256 here",
+  "expected": "expectedLegacyScore is CareerLifecycle.CalculateLegacyVerdict(snapshot).Score computed by the C# core"
+}

@@ -1,0 +1,39 @@
+name: Elevenward external monitor
+
+# Runs off the API host, so it keeps working when the API's own machine, the
+# deploy platform's probes or any developer machine are unavailable. Inert until
+# the repository variable ELEVENWARD_MONITOR_ORIGINS is set. Scheduled runs only
+# happen from the default branch. See docs/ELEVENWARD_OPERATIONS.md.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: elevenward-monitor
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: ${{ vars.ELEVENWARD_MONITOR_ORIGINS != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/elevenwardMonitorProbe.js
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Probe health, readiness, latency, 5xx and content origin
+        run: node scripts/elevenwardMonitorProbe.js
+        env:
+          ELEVENWARD_MONITOR_ORIGINS: ${{ vars.ELEVENWARD_MONITOR_ORIGINS }}
+          ELEVENWARD_MONITOR_CHECK_CONTENT: ${{ vars.ELEVENWARD_MONITOR_CHECK_CONTENT }}
+          ELEVENWARD_MONITOR_MAX_LATENCY_MS: ${{ vars.ELEVENWARD_MONITOR_MAX_LATENCY_MS }}
+          ELEVENWARD_MONITOR_TOKEN: ${{ secrets.ELEVENWARD_MONITOR_TOKEN }}
+          ELEVENWARD_MONITOR_ALERT_WEBHOOK: ${{ secrets.ELEVENWARD_MONITOR_ALERT_WEBHOOK }}

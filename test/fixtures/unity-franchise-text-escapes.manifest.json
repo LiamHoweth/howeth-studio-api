@@ -1,0 +1,11 @@
+{
+  "fixture": "unity-franchise-text-escapes.jsonl.gz",
+  "sha256": "d435380a90dbacf640cd9df978c57c85db83997b639770bfd46ee42651be5178",
+  "fixtures": 1,
+  "producer": "Unity Elevenward.Core Compat/DartJson and Runtime/Franchise~ FranchiseSnapshot.Decode/Encode",
+  "unityCommit": "5df0b51",
+  "input": "the rules4-week2-stored row of unity-franchise-2026.1-2026.4.jsonl.gz",
+  "generator": "unity-franchise-text-fixture-generator/Program.cs",
+  "regenerate": "git archive the Unity commit's Packages/com.elevenward.core/Runtime into a scratch folder, copy unity-franchise-text-fixture-generator beside it, dotnet build -c Release -p:CorePkg=<scratch>/Packages/com.elevenward.core -o out, run dotnet out/TextFixtureGen.dll <unity-franchise-2026.1-2026.4.jsonl.gz> <output>, then update sha256 here",
+  "expected": "source is FranchiseSnapshot.Encode() of a franchise.2026.4 save whose first twelve squad players carry non-ASCII, emoji, quote/backslash, control-character, lone-surrogate, U+2028/U+2029 and '</script>' names; sha256 is the FranchiseSaveStore checksum of those bytes"
+}

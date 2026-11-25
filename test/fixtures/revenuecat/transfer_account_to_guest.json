@@ -1,0 +1,17 @@
+{
+  "event": {
+    "app_id": "app1a2b3c4d5e",
+    "event_timestamp_ms": 1795400000000,
+    "id": "rc-evt-transfer-guest",
+    "store": "APP_STORE",
+    "transferred_from": [
+      "22222222-2222-4222-8222-222222222222"
+    ],
+    "transferred_to": [
+      "$RCAnonymousID:7c9e6679742540de944be07fc1f90ae7"
+    ],
+    "type": "TRANSFER",
+    "environment": "SANDBOX"
+  },
+  "api_version": "1.0"
+}

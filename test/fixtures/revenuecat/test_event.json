@@ -1,0 +1,23 @@
+{
+  "event": {
+    "event_timestamp_ms": 1795000000000,
+    "product_id": "test_product",
+    "period_type": "NORMAL",
+    "purchased_at_ms": 1795000000000,
+    "expiration_at_ms": null,
+    "environment": "SANDBOX",
+    "entitlement_ids": null,
+    "transaction_id": null,
+    "original_transaction_id": null,
+    "app_user_id": "dashboard-test-user",
+    "aliases": [
+      "dashboard-test-user"
+    ],
+    "original_app_user_id": "dashboard-test-user",
+    "store": "APP_STORE",
+    "type": "TEST",
+    "id": "rc-evt-test",
+    "app_id": "app1a2b3c4d5e"
+  },
+  "api_version": "1.0"
+}

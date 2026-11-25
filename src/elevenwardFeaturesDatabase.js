@@ -1,4 +1,6 @@
 import { leaderboardSubmissionFromSync } from "./elevenwardValidation.js";
+import { RANKED_RULES_VERSIONS } from "./elevenwardRules.js";
+import { ARCHIVE_REQUIRES_NEWER_CLIENT } from "./elevenwardClientGate.js";
 
 const iso = (value) => new Date(value).toISOString();
 const archive = (row) => ({
@@ -35,7 +37,8 @@ const rankedBoard = `SELECT CASE WHEN a.public_username IS NOT NULL AND a.userna
  row_number() OVER(ORDER BY s.legacy_score DESC,s.updated_at ASC,s.id ASC)::int rank
  FROM elevenward.leaderboard_submissions s JOIN elevenward.accounts a ON a.id=s.account_id
  JOIN elevenward.career_slots c ON c.account_id=s.account_id AND c.career_id=s.career_id
- WHERE s.position=$1 AND s.difficulty=$2 AND s.rules_version=$3 AND s.accepted=true AND a.leaderboard_sharing_enabled=true`;
+ WHERE s.position=$1 AND s.difficulty=$2 AND s.rules_version=$3 AND s.accepted=true AND a.leaderboard_sharing_enabled=true
+ AND s.rules_version=ANY($7::text[]) AND c.rules_version=ANY($7::text[])`;
 
 export function createElevenwardFeaturesDatabase(requirePool) {
   async function transaction(work) {
@@ -71,7 +74,7 @@ export function createElevenwardFeaturesDatabase(requirePool) {
          COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.rank) FROM ranked r WHERE r.rank<=$6),'[]'::jsonb) entries,
          (SELECT to_jsonb(mine) FROM mine) mine,
          COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.rank) FROM ranked r,mine WHERE r.rank BETWEEN GREATEST(1,mine.rank-2) AND mine.rank+2),'[]'::jsonb) nearby`,
-        [position, difficulty, rulesVersion, accountId, careerId, limit],
+        [position, difficulty, rulesVersion, accountId, careerId, limit, [...RANKED_RULES_VERSIONS]],
       );
       const row = result.rows[0];
       return {
@@ -148,11 +151,23 @@ export function createElevenwardFeaturesDatabase(requirePool) {
         return { status: 201, archive: archive(inserted.rows[0]) };
       });
     },
-    async deleteCareerArchive(accountId, careerId) {
-      await requirePool().query(
-        "DELETE FROM elevenward.career_archives WHERE account_id=$1 AND career_id=$2",
-        [accountId, careerId],
-      );
+    // Returns null when deleted (or absent), or the refusal when the stored
+    // archive is one the requesting client cannot execute (contract v1): an
+    // older client must not remove a newer client's Hall of Fame career.
+    async deleteCareerArchive(accountId, careerId, { supports = null } = {}) {
+      return transaction(async (client) => {
+        const existing = await client.query(
+          "SELECT snapshot FROM elevenward.career_archives WHERE account_id=$1 AND career_id=$2 FOR UPDATE",
+          [accountId, careerId],
+        );
+        if (existing.rowCount && supports && !supports(existing.rows[0].snapshot))
+          return ARCHIVE_REQUIRES_NEWER_CLIENT;
+        await client.query(
+          "DELETE FROM elevenward.career_archives WHERE account_id=$1 AND career_id=$2",
+          [accountId, careerId],
+        );
+        return null;
+      });
     },
     async setFriendComparisonSharing(accountId, enabled) {
       await requirePool().query(

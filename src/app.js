@@ -9,6 +9,9 @@ import { adminDashboardCss, adminDashboardJs, renderAdminDashboard } from "./adm
 import { createDatabase } from "./database.js";
 import { createElevenwardDatabase } from "./elevenwardDatabase.js";
 import { createElevenwardRouter } from "./elevenwardRoutes.js";
+import { createAlertSink } from "./elevenwardAlerts.js";
+import { createProviderRevocationWorker } from "./elevenwardDeletionWorker.js";
+import { createRevenueCatClient } from "./elevenwardRevenueCat.js";
 import { createProviderAuth } from "./providerAuth.js";
 import {
   assessCareerPlausibility,
@@ -93,9 +96,21 @@ export function createApp({
     GOOGLE_OAUTH_CLIENT_IDS: env.ELEVENWARD_GOOGLE_OAUTH_CLIENT_IDS
   }),
   elevenwardContentStore,
-  elevenwardContentSigner
+  elevenwardContentSigner,
+  elevenwardAlerts = createAlertSink({ env }),
+  elevenwardRevenueCat = createRevenueCatClient(env),
+  elevenwardRevocationWorker = createProviderRevocationWorker({
+    database: elevenwardDatabase,
+    providerAuth: elevenwardProviderAuth,
+    revenueCat: elevenwardRevenueCat,
+    alerts: elevenwardAlerts
+  }),
+  elevenwardImmediateRevocationMs = 3_000,
+  // Test seams for the readiness probe (see elevenwardHealth.js).
+  elevenwardHealth = {}
 } = {}) {
   const app = express();
+  app.locals.elevenward = { alerts: elevenwardAlerts, revocationWorker: elevenwardRevocationWorker };
   const frontendOrigins = (env.FRONTEND_ORIGIN || "")
     .split(",")
     .map((origin) => origin.trim())
@@ -125,6 +140,10 @@ export function createApp({
     database: elevenwardDatabase,
     env,
     providerAuth: elevenwardProviderAuth,
+    alerts: elevenwardAlerts,
+    revocationWorker: elevenwardRevocationWorker,
+    immediateRevocationMs: elevenwardImmediateRevocationMs,
+    health: elevenwardHealth,
     ...(elevenwardContentStore ? { contentStore: elevenwardContentStore } : {}),
     ...(elevenwardContentSigner ? { contentSigner: elevenwardContentSigner } : {})
   }));
