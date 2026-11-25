@@ -38,6 +38,27 @@ times over roughly 80 minutes, reusing the event `id`.
   target is a deleted account's ID: the moved purchases leave their sources and no
   pending row names the deleted account.
 - Receipts are idempotent by event ID and record the outcome.
+- Sandbox purchases are processed like production ones (RevenueCat sends both to
+  this webhook; the `environment` field is not read), so a tester's sandbox pass
+  shows in `GET /entitlements`. Entitlements are informational for the clients.
+
+### Sandbox matrix replay fixtures
+
+`test/fixtures/revenuecat-sandbox-matrix/matrix.json` holds one scenario per row
+of the StoreKit sandbox purchase matrix that has a server side (purchases, All-Access,
+Ask to Buy, refund, revocation, refund reversal, delayed and duplicate delivery,
+guest purchase then sign-in by transfer or by alias, account switch with and without
+a transfer, cross-device restore, deletion with a late event, the legacy slots pass,
+and the informational types), with the expected outcome of every delivery and the
+final `GET /entitlements` rows. `test/revenueCatSandboxMatrix.test.js` checks them
+without a database; `scripts/replayRevenueCatMatrix.js` replays them over HTTP on a
+disposable PostgreSQL, and with `--events <dir>` replays webhook bodies exported from
+a real sandbox run (one JSON file each) and prints each outcome for triage.
+
+A guest purchase is linked when an event names the account: RevenueCat's `TRANSFER`
+on Restore, or any later event whose `aliases` include the account. If RevenueCat
+only aliases the anonymous ID at sign-in and sends nothing, the server row waits in
+`revenuecat_pending_events` until the next such event (matrix row 17, variant b).
 
 ## Account deletion
 

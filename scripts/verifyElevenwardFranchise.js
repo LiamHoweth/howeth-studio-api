@@ -1,4 +1,4 @@
-// Real-PostgreSQL verification for Franchise cloud saves (migration 014, docs/ELEVENWARD_FRANCHISE_SYNC.md):
+// Real-PostgreSQL verification for Franchise cloud saves (migrations 014 and 020, docs/ELEVENWARD_FRANCHISE_SYNC.md):
 // exact-byte storage of the Unity core's snapshots, cloud revision CAS, conflicts and resolution, same-save
 // continuity refusals, content-pin provenance, the Franchise capability, account isolation, mode separation from
 // Career saves, deletion and retention. Over HTTP through the real app and SQL. Requires a migrated, disposable,
@@ -18,6 +18,10 @@ if (!url || !["127.0.0.1", "localhost"].includes(new URL(url).hostname)) {
 const fixtures = gunzipSync(readFileSync(new URL("../test/fixtures/unity-franchise-2026.1-2026.4.jsonl.gz", import.meta.url)))
   .toString("utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
 const fx = (name) => fixtures.find((row) => row.name === name) ?? assert.fail(name);
+const fiveFixtures = gunzipSync(readFileSync(new URL("../test/fixtures/unity-franchise-2026.5.jsonl.gz", import.meta.url)))
+  .toString("utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+const fx5 = (name) => fiveFixtures.find((row) => row.name === name) ?? assert.fail(name);
+const UNITY_FIVE = "rules=2026.1..2026.7; schema=1-14; franchise=franchise.2026.1..franchise.2026.5";
 const pool = new pg.Pool({ connectionString: url });
 const db = createElevenwardDatabase(url);
 const results = [];
@@ -298,6 +302,43 @@ try {
   assert.equal((await call(a, "/franchise-slots/0?baseRevision=4", { method: "DELETE" })).status, 204);
   assert.equal(await stored(a.id, 0), null);
   check("deleting needs the current revision (else a conflict whose local side is the deletion); deleting empty is idempotent");
+
+  // --- franchise.2026.5 (migration 020) --------------------------------------------------------------------------
+  {
+    const c = await signIn(`franchise-c-${randomUUID()}`);
+    const opts = { capabilities: UNITY_FIVE };
+    const base = await sync(c, 0, fx5("rules4-before-opt-in"), 0, {}, opts);
+    assert.equal(base.status, 200, JSON.stringify(base.body));
+    const opted = await sync(c, 0, fx5("rules5-activated"), base.body.slot.revision, {}, opts);
+    assert.equal(opted.status, 200, JSON.stringify(opted.body));
+    const row = await stored(c.id, 0);
+    assert.equal(row.rules_version, "franchise.2026.5");
+    assert.equal(row.snapshot_source, fx5("rules5-activated").source);
+    assert.equal(row.snapshot_sha256, fx5("rules5-activated").sha256);
+    const four = await call(c, "/franchise-slots");
+    assert.deepEqual(four.body.withheldSlots, [0], "a .1-.4 client never sees the .5 save");
+    assert.equal((await call(c, "/franchise-slots/0")).status, 409);
+    assert.equal((await sync(c, 0, fx5("rules4-before-opt-in"), opted.body.slot.revision)).status, 409, "nor overwrites it");
+    assert.equal((await call(c, "/franchise-slots/0", opts)).body.slot.snapshot, fx5("rules5-activated").source);
+    // A season with a loan out, the completed season and the rollover (lastLedger) all store byte-exact.
+    let revision = 0;
+    for (const name of ["rules5-loan-out-week3", "rules5-season-complete", "rules5-season2"]) {
+      const written = await sync(c, 1, fx5(name), revision, {}, opts);
+      assert.equal(written.status, 200, `${name} ${JSON.stringify(written.body)}`);
+      revision = written.body.slot.revision;
+      assert.equal((await stored(c.id, 1)).snapshot_source, fx5(name).source, name);
+    }
+    // The same save played on: mid-season with a loan in and a pending event.
+    const pending = await sync(c, 0, fx5("rules5-loan-in-pending-event"), opted.body.slot.revision, {}, opts);
+    assert.equal(pending.status, 200, JSON.stringify(pending.body));
+    assert.equal((await stored(c.id, 0)).snapshot_source, fx5("rules5-loan-in-pending-event").source);
+    // The widened check still refuses unknown rules.
+    await assert.rejects(pool.query(`INSERT INTO elevenward.franchise_slots
+      (account_id, slot_index, franchise_id, schema_version, rules_version, snapshot_revision, season, week, season_complete,
+       club_id, snapshot_source, snapshot_sha256, revision, client_updated_at)
+      VALUES ($1,4,'x',1,'franchise.2026.6',0,1,1,false,'c','{}',$2,1,now())`, [c.id, hash("{}")]), /check constraint/);
+    check("franchise.2026.5 saves (opt-in, loans both ways, a pending event, a rollover) store byte-exact for .5 clients only");
+  }
 
   // --- Retention ----------------------------------------------------------------------------------------------
   await pool.query("UPDATE elevenward.franchise_conflicts SET resolved_at = now() - interval '31 days' WHERE id=$1", [deleteConflict]);

@@ -1,0 +1,110 @@
+{
+  "client": "mixed",
+  "title": "A Flutter 1.2.0 session adopted by Unity 2.0, bound to the install, then a reinstall",
+  "source": "Flutter 1.2.0 request shapes as in flutter-1.2.0/*; the Unity side is PROVISIONAL (docs/ELEVENWARD_SESSIONS.md 'Binding an adopted session').",
+  "steps": [
+    {
+      "name": "Flutter 1.2.0 signs in (no install header: an unbound session)",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "provider": "apple"
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{43}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "token": "accessToken",
+        "accountId": "account.id"
+      }
+    },
+    {
+      "name": "Unity, installed over Flutter, validates the stored token (an unbound token ignores the install header)",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": "${accountId}"
+          }
+        }
+      }
+    },
+    {
+      "name": "Unity binds the adopted session to its install",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/session/install",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "installBound": true,
+          "alreadyBound": false
+        }
+      }
+    },
+    {
+      "name": "Unity keeps working from its install",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/career-slots",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 200
+      }
+    },
+    {
+      "name": "after a delete and reinstall (new install ID) the Keychain token gets 401",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallB_9876543210"
+      },
+      "expect": {
+        "status": 401
+      }
+    },
+    {
+      "name": "the revoked session is gone for every client",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token}",
+      "expect": {
+        "status": 401
+      }
+    }
+  ]
+}

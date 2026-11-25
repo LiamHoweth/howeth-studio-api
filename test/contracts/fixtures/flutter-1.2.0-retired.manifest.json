@@ -1,0 +1,11 @@
+{
+  "fixture": "flutter-1.2.0-retired.jsonl.gz",
+  "sha256": "4995375195004c3feb9143e203f18aac14c89fa0219f1b7726af0ed5c54307c6",
+  "uncompressedSha256": "e72e7bb2ab2bcc3ac7edf8f3935c4eab7db09884a60041907e243534d1fd59e9",
+  "fixtures": 1,
+  "producer": "Flutter 1.2.0 elevenward_core, advanced by WeeklySimulator and CareerEngine to the first legal retirement",
+  "flutterCommit": "caaabc4",
+  "coreTree": "31c8faf88e859cc9a5b540e661ab2dcc68b3d315",
+  "generator": "flutter-snapshot-generator/bin/retired.dart",
+  "regenerate": "Extract packages/elevenward_core with git archive at caaabc4 into a scratch directory, copy flutter-snapshot-generator beside the packages directory, and substitute ../packages/elevenward_core for CORE_PATH in pubspec.template.yaml to create pubspec.yaml. Run dart pub get --offline and dart run bin/retired.dart retired.jsonl. Compress with Python 3.13+ gzip.compress(raw, compresslevel=9, mtime=0) and compare both digests."
+}

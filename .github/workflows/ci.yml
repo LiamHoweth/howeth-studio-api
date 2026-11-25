@@ -89,6 +89,10 @@ jobs:
         run: docker run --rm --network host -e TASK_TEST_DATABASE_URL -v "$PWD/test/fixtures:/app/test/fixtures:ro" elevenward-api-ci node scripts/verifyElevenwardContentKeyIds.js
       - name: Verify readiness migration level, session rules and consent policy versions
         run: docker run --rm --network host -e TASK_TEST_DATABASE_URL elevenward-api-ci node scripts/verifyElevenwardOperations.js
+      - name: Verify Unity session issue, refresh and install binding, and every consent migration vector
+        run: docker run --rm --network host -e TASK_TEST_DATABASE_URL -v "$PWD/test/fixtures:/app/test/fixtures:ro" elevenward-api-ci node scripts/verifyElevenwardUnityServices.js
+      - name: Replay the sandbox purchase matrix webhooks
+        run: docker run --rm --network host -e TASK_TEST_DATABASE_URL -v "$PWD/test/fixtures:/app/test/fixtures:ro" elevenward-api-ci node scripts/replayRevenueCatMatrix.js
       - name: Verify the image's readiness probe finds the replay helper
         run: docker run --rm --network host -e DATABASE_URL elevenward-api-ci node --input-type=module -e "import { createHealthProbe } from './src/elevenwardHealth.js'; import { createElevenwardDatabase } from './src/elevenwardDatabase.js'; const r = await createHealthProbe({ database: createElevenwardDatabase(), cacheMs: 0 }).run(); if (r.body.checks.replay !== 'ok' || r.body.checks.migrations !== 'ok') { console.error(JSON.stringify(r.body.checks)); process.exit(1); } console.log(JSON.stringify(r.body.checks)); process.exit(0);"
       - name: Verify actual Linux Dart engine with authenticated HTTP and SQL

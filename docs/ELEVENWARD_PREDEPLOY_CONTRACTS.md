@@ -14,8 +14,8 @@ run it against (see the end of this file).
 | --- | --- | --- | --- |
 | `flutter-1.2.0` | Flutter 1.2.0 (the release in the App Store) | none (only `accept`, `content-type`, `authorization`) | Flutter `elevenward_api.dart` and `api_models.dart` at the 1.2.0 commit |
 | `flutter-1.2.1` | Flutter 1.2.1 | `x-elevenward-client` and `x-elevenward-save-capabilities` (rules 2026.1-2026.5, schema 1-14) | Flutter `elevenward_api.dart`, `client_version_gate.dart` and `save_compatibility.dart` |
-| `unity-2.0` | Unity 2.0 | both headers, rules up to 2026.7 and the `franchise` key | **Provisional**: built from this repository's contract docs and real Unity core output (`test/fixtures`). Replace with a recording from the Unity services harness when it exists. |
-| `mixed` | one account used from Flutter 1.2.0, Flutter 1.2.1 and Unity 2.0 | per step | the save-capability refusal contract (`docs/ELEVENWARD_CLIENT_COMPATIBILITY.md`) |
+| `unity-2.0` | Unity 2.0 | both headers, rules up to 2026.7 and the `franchise` key | **Provisional**: built from this repository's contract docs and real Unity core output (`test/fixtures`). Covers careers and Franchise saves, the session lifecycle (issue, refresh, install binding, reinstall, sign-out, provider switch), the consent replay after the Flutter migration, the Hall of Fame transport and `franchise.2026.5`. Replace with a recording from the Unity services harness when it exists. |
+| `mixed` | one account used from Flutter 1.2.0, Flutter 1.2.1 and Unity 2.0 | per step | the save-capability refusal contract (`docs/ELEVENWARD_CLIENT_COMPATIBILITY.md`), and a Flutter 1.2.0 session adopted and bound by Unity (`docs/ELEVENWARD_SESSIONS.md`) |
 | `origins` | any client | none | both API hostnames serve the API; each manifest names content on the hostname asked through (clients require same-origin content) |
 | `setup` | staff | break-glass key | publishes the launch content release so clients have a manifest |
 
@@ -28,16 +28,17 @@ requests, block, unblock, remove and username reports; the weekly challenge
 (enrol, and a submission, which fails closed with `challenge_verifier_unavailable`
 because the suite runs no Dart replay engine: `scripts/verifyWeeklyChallenge.js`
 covers real replays in CI); consent and analytics events; in-app deletion, the web
-deletion code and its confirmation (the web page's request). A unit test fails if
-a shipped endpoint has no step in either set. Not covered yet: accepting a retired
-career into the archive (no real retired-career fixture from the 1.2.0 core yet;
-the transcript covers the archive list, the refusal of a career that has not
-retired, and delete).
+deletion code and its confirmation (the web page's request). Unit tests require
+coverage of every shipped endpoint and a successful retired-career archive and
+restore in both Flutter sets. The archive lifecycle also checks an idempotent
+retry, deletion and an empty list after deletion.
 
-Career snapshots in the Flutter transcripts are real output of the 1.2.0 Dart core
-(`test/contracts/fixtures/flutter-1.2.0-snapshots.jsonl.gz`, pinned by SHA-256 in
-its manifest, with the generator beside it). The Unity careers and Franchise saves
-come from the C# core fixtures already pinned in `test/fixtures`.
+Career snapshots in the Flutter transcripts come from the 1.2.0 Dart core.
+The regular snapshots and the retired career are separately pinned by SHA-256
+in `test/contracts/fixtures`. The retired fixture uses the simulator and career
+engine through a full 16-season career and records its retirement legacy score.
+The Unity careers and Franchise saves come from the C# core fixtures already
+pinned in `test/fixtures`.
 
 Each transcript is a list of steps: which client sends it, method, path, optional
 `host`, bearer token, body, the expected status, a body matcher and captures for

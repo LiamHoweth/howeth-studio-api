@@ -66,7 +66,7 @@ capabilities header, or with an unreadable one, is treated as Flutter <= 1.2.0:
 rules `2026.1`-`2026.5`, schema up to 14.
 
 `franchise` lists the Franchise rules the client executes (`franchise.2026.1`-
-`franchise.2026.4`, for example `franchise=franchise.2026.1..franchise.2026.4`).
+`franchise.2026.5`, for example `franchise=franchise.2026.1..franchise.2026.5`).
 It is independent of the Career keys; without it a client executes no Franchise
 save, so every Franchise slot is withheld from it. Franchise storage, conflicts
 and provenance are in `docs/ELEVENWARD_FRANCHISE_SYNC.md`.

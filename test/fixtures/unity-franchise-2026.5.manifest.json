@@ -1,0 +1,11 @@
+{
+  "fixture": "unity-franchise-2026.5.jsonl.gz",
+  "sha256": "528cc0436ed3337a00e3866a4ee1350a2713520b10127eeee29f79f6374df2ae",
+  "fixtures": 10,
+  "producer": "Unity Elevenward.Core Runtime/Franchise (FranchiseEngine.EnableSeasonSystems, LoanIn, LoanOut, ResolveEvent, SetEventsEnabled, ToggleShortlist, BeginNextSeason, FranchiseSaveStore)",
+  "unityCommit": "d1c314b",
+  "unityFranchiseRuntimeLastChange": "061f4832caa3f20232737554a640c862e605b5be",
+  "generator": "unity-franchise-2026.5-fixture-generator/Program.cs",
+  "regenerate": "git archive the Unity commit's Packages/com.elevenward.core into a scratch folder, copy unity-franchise-2026.5-fixture-generator beside it, dotnet build -c Release -p:CorePkg=<scratch>/Packages/com.elevenward.core, run the built FranchiseFiveFixtureGen.dll with the output path, then update sha256 here (two runs give identical bytes)",
+  "expected": "source is FranchiseSnapshot.Encode(); sha256 is the FranchiseSaveStore envelope checksum of those bytes; rules4-before-opt-in is the .4 save the first .5 rows opt in from; rules5-loan-in-pending-event is mid-season with a loan and a pending event; rules5-week2-stored is read back from a real store"
+}

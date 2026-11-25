@@ -26,6 +26,34 @@ A 401 from any account route means the session is gone for good. Clients must
 clear the stored token and profile and return to guest mode. They must not retry
 the token.
 
+## Sign-in (`POST /auth/apple`, `POST /auth/google`)
+
+Both issue a new session (rule 1) for the provider identity; Apple and Google
+identities are separate accounts (no merging). Sign in with Apple, server side
+(`src/providerAuth.js`):
+
+- Body `{ identityToken, authorizationCode, nonce }` (100-10000, 8-4000 and
+  16-200 characters); anything else is 400 before Apple is contacted.
+- The identity token must be signed by Apple's key set, issued by
+  `https://appleid.apple.com`, unexpired, addressed to `ELEVENWARD_APPLE_CLIENT_ID`
+  (the bundle ID the Flutter and Unity builds share; a build under another bundle
+  ID gets 401), and carry `nonce` equal to the body's `nonce`. The app passes
+  SHA-256 of its raw nonce (hex) to Apple and sends that same hex string here.
+- Only then is the one-time authorization code exchanged at Apple's token
+  endpoint, authenticated by an ES256 client secret (`APPLE_TEAM_ID`,
+  `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`). The `id_token` Apple returns must name the
+  same user as the identity token, so a code from another Apple ID is refused.
+  The refresh token is stored encrypted (`AUTH_ENCRYPTION_KEY`) and revoked with
+  Apple when the account is deleted.
+- Any verification or exchange failure (including a replayed or expired code) is
+  401 `Provider authentication failed`, and no session is created. Never retry a
+  code: ask Apple for a new credential.
+
+`test/elevenwardSignInWithApple.test.js` runs this path end to end against a test
+double of Apple's endpoints (`test/support/fakeAppleId.js`). It can't prove the
+production configuration: the App ID capability, the key's App ID grouping and the
+variables are owner checks, and a device sign-in is the final test.
+
 ## Client rules
 
 ### Token-only sessions (pending validation)
@@ -92,12 +120,42 @@ missing install ID, no resurrection, unbound sessions ignoring the header and th
 hash-only constraint against real PostgreSQL; `test/elevenwardInstallSessions.test.js`
 covers the routes.
 
+## Binding an adopted session
+
+A session created before the client sent the header stays unbound: a Flutter
+token a Unity 2.0 build finds after installing over Flutter, or a 1.0-era
+token-only session. `POST /auth/session/install` (bearer, `x-elevenward-install`,
+empty body) binds the presented session to that install, after which a reinstall
+is detected by the server exactly as for a session bound at sign-in.
+
+- Call it once, only after the token has passed the client's install check (the
+  "Reinstall" rule above: the local store predates this launch) and `GET /account`
+  has answered 200. Never call it for a token found after a reinstall: that token
+  must be signed out and cleared, not bound.
+- 200 `{ installBound: true, alreadyBound: false }` when this call bound it;
+  `alreadyBound: true` when it was already bound to this install (safe to repeat).
+- 400 `install_id_required` without the header, 400 `invalid_install_id` for a
+  malformed one; nothing is bound.
+- 401 (the usual "session gone for good") when the session is signed out, expired
+  or deleted, or bound to another install. It never rebinds. If two installs
+  present one unbound token at once (a copied token), one may bind it and the
+  other gets 401 and revokes it, so both end signed out: fail closed.
+- Only the SHA-256 of the install ID is stored, as at sign-in.
+
+`test/elevenwardSessionInstallBinding.test.js` covers the route;
+`scripts/verifyElevenwardUnityServices.js` proves the SQL on real PostgreSQL with
+the Unity client headers (adoption of a Flutter 1.2.0 session and of a 1.0-era
+row, idempotence, reinstall refusal, a concurrent bind). The contract transcripts
+`unity-2.0/02-session-lifecycle.json` and
+`mixed/02-flutter-session-adopted-by-unity.json` replay the same flows against one
+build.
+
 ### Client work (not done in this repository)
 
 - Flutter (next release after 1.2.0) and Unity 2.0: create the install ID once in
   the sandbox, send the header on sign-in and on every request, and keep today's
   401 handling.
 - Both: the local reinstall check above for a Keychain token that predates the
-  header (unbound).
+  header (unbound), then `POST /auth/session/install` for a token that passes it.
 - Owner device check: delete the app, reinstall, launch; the account must not
   appear signed in.

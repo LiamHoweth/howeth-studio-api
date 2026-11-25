@@ -43,7 +43,11 @@ describe("Franchise fixtures from the Unity core", () => {
   it("are the pinned generator output", () => {
     assert.equal(createHash("sha256").update(readFileSync(FIXTURE)).digest("hex"), manifest.sha256);
     assert.equal(fixtures.length, manifest.fixtures);
-    assert.deepEqual([...new Set(fixtures.map((row) => row.rulesVersion))].sort(), [...FRANCHISE_RULES_VERSIONS]);
+    // Every rules ID has real core output: .1-.4 here, .5 in unity-franchise-2026.5.* (its own test file).
+    const fiveRows = gunzipSync(readFileSync(new URL("./fixtures/unity-franchise-2026.5.jsonl.gz", import.meta.url)))
+      .toString("utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    assert.deepEqual([...new Set(fixtures.map((row) => row.rulesVersion))].sort(), FRANCHISE_RULES_VERSIONS.slice(0, 4));
+    assert.deepEqual([...new Set([...fixtures, ...fiveRows].map((row) => row.rulesVersion))].sort(), [...FRANCHISE_RULES_VERSIONS]);
   });
 
   it("validate with exactly the producer's metadata and checksum", () => {
@@ -227,7 +231,8 @@ describe("Franchise save capability", () => {
       assert.equal(franchiseSupported(capabilities, { rulesVersion: "franchise.2026.1", schemaVersion: 1 }), false);
     }
     const unity = parseSaveCapabilities(UNITY_CAPABILITIES);
-    assert.deepEqual([...unity.franchiseRules], [...FRANCHISE_RULES_VERSIONS]);
+    // UNITY_CAPABILITIES declares .1-.4 (the header today's Unity core sends until it knows the server takes .5).
+    assert.deepEqual([...unity.franchiseRules], FRANCHISE_RULES_VERSIONS.slice(0, 4));
     assert.equal(unity.declared, true);
     const partial = parseSaveCapabilities("rules=2026.1..2026.5; schema=1-14; franchise=franchise.2026.1,franchise.2026.2,franchise.2026.9");
     assert.deepEqual([...partial.franchiseRules], ["franchise.2026.1", "franchise.2026.2"]);

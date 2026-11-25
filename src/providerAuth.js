@@ -118,6 +118,13 @@ export function createProviderAuth(
         grant_type: "authorization_code",
         code: authorizationCode
       });
+      // The code must belong to the user the identity token names. Apple's exchange returns an id_token for the
+      // code's user; a code from another Apple ID would otherwise store that user's refresh token on this account,
+      // and account deletion would revoke the wrong grant.
+      if (typeof tokenResponse.id_token === "string") {
+        const exchanged = await jwtVerify(tokenResponse.id_token, appleKeys, { issuer: APPLE_ISSUER, audience });
+        if (exchanged.payload.sub !== payload.sub) throw new Error("Apple identity does not match the authorization code");
+      }
       return {
         provider: "apple",
         subject: payload.sub,

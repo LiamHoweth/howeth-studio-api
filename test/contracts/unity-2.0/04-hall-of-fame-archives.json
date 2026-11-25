@@ -1,0 +1,203 @@
+{
+  "client": "unity-2.0",
+  "title": "Unity: Hall of Fame backup and restore (the archive transport the Unity CareerArchiveBackup calls)",
+  "source": "PROVISIONAL (docs/ELEVENWARD_CAREER_SOCIAL_API.md 'Unity Hall of Fame transport' and the ICareerArchiveTransport in the Unity archive handoff; snapshots are real Unity core output). Replace with the Unity LocalBackend recording.",
+  "steps": [
+    {
+      "name": "sign in",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "provider": "apple"
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{43}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "token": "accessToken"
+      }
+    },
+    {
+      "name": "back up a retired new-UUID Unity career",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/career-archives",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "snapshot": {
+          "$fixture": "../../fixtures/unity-career-ids.jsonl.gz#new-midfielder-retired"
+        }
+      },
+      "expect": {
+        "status": 201,
+        "body": {
+          "archive": {
+            "careerId": "ac663fb9-3041-4892-8b5f-ba4e28cd820a",
+            "legacyScore": 4014
+          }
+        }
+      }
+    },
+    {
+      "name": "a retried upload of the same archive is accepted again (200)",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/career-archives",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "snapshot": {
+          "$fixture": "../../fixtures/unity-career-ids.jsonl.gz#new-midfielder-retired"
+        }
+      },
+      "expect": {
+        "status": 200
+      }
+    },
+    {
+      "name": "back up a re-identified (career-<hex> to UUID) retired career under its UUID",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/career-archives",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "snapshot": {
+          "$fixture": "../../fixtures/unity-career-ids.jsonl.gz#reid-archive-retired"
+        }
+      },
+      "expect": {
+        "status": 201,
+        "body": {
+          "archive": {
+            "careerId": "d01e9552-d9dc-478d-9604-ad284124e7f2",
+            "legacyScore": 4287
+          }
+        }
+      }
+    },
+    {
+      "name": "an un-re-identified career-<hex> archive is a definite refusal (stays local)",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/career-archives",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "snapshot": {
+          "$fixture": "../../fixtures/unity-careers-2026.6-2026.7.jsonl.gz#striker-complete-retired"
+        }
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "error": "invalid_retired_career",
+          "reason": "career_id_requires_reid"
+        }
+      }
+    },
+    {
+      "name": "restore lists both archives with their snapshots",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/career-archives",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "archives": {
+            "$length": 2,
+            "$each": {
+              "snapshot": {
+                "careerId": {
+                  "$type": "string"
+                },
+                "retired": true,
+                "rulesVersion": "2026.7"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "delete one by its UUID",
+      "as": "unity-2.0",
+      "method": "DELETE",
+      "path": "/career-archives/d01e9552-d9dc-478d-9604-ad284124e7f2",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "a career-<hex> path is refused with the re-identification reason",
+      "as": "unity-2.0",
+      "method": "DELETE",
+      "path": "/career-archives/career-5eed",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "reason": "career_id_requires_reid"
+        }
+      }
+    },
+    {
+      "name": "restore lists the one left",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/career-archives",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "archives": {
+            "$length": 1
+          }
+        }
+      }
+    }
+  ]
+}

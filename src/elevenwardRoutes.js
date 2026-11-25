@@ -386,6 +386,26 @@ export function createElevenwardRouter({
     }
   });
 
+  // Binds the presented session to this install (docs/ELEVENWARD_SESSIONS.md "Binding an adopted session"). For a
+  // session created before the client sent x-elevenward-install: a token a Unity build adopts from Flutter, or a
+  // 1.0-era token-only session, once GET /account has validated it and the client's own install check passed. After
+  // this a reinstall is server-detected like any session bound at sign-in. Never rebinds: a session already bound to
+  // another install never reaches this handler (requireAccount revokes it with 401).
+  router.post("/auth/session/install", requireAccount, async (req, res, next) => {
+    try {
+      const install = installIdentity(req);
+      if (install.invalid) return res.status(400).json({ error: "invalid_install_id" });
+      if (!install.hash) return res.status(400).json({ error: "install_id_required" });
+      const result = await database.bindSessionInstall(req.elevenwardSessionHash, install.hash);
+      if (result === "bound" || result === "already_bound") {
+        return res.json({ installBound: true, alreadyBound: result === "already_bound" });
+      }
+      return res.status(401).json({ error: "Unauthorized" });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   router.post("/auth/sign-out", requireAccount, async (req, res, next) => {
     try {
       await database.revokeSession(req.elevenwardSessionHash);

@@ -1,0 +1,266 @@
+{
+  "client": "unity-2.0",
+  "title": "Unity: consent replay after the Flutter migration (elevenward-consent-migration/1)",
+  "source": "PROVISIONAL (docs/ELEVENWARD_CONSENT_MIGRATION.md; the replays are the ones the projection in test/elevenwardConsentMigration.test.js produces). Replace with the Unity LocalBackend recording.",
+  "steps": [
+    {
+      "name": "sign in",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "provider": "apple"
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{43}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "token": "accessToken"
+      }
+    },
+    {
+      "name": "no consent recorded (a migrated 'unasked'): events are refused",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/analytics/events",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "events": [
+          {
+            "eventId": "${uuid:e0}",
+            "eventName": "app_started",
+            "occurredAt": "${now}",
+            "properties": {}
+          }
+        ]
+      },
+      "expect": {
+        "status": 403
+      }
+    },
+    {
+      "name": "a migrated Flutter denial replays and is recorded",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/analytics/consent",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "state": "denied",
+        "policyVersion": "2026-09"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "state": "denied",
+          "policyVersion": "2026-09"
+        }
+      }
+    },
+    {
+      "name": "events are refused under a denial",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/analytics/events",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "events": [
+          {
+            "eventId": "${uuid:e1}",
+            "eventName": "app_started",
+            "occurredAt": "${now}",
+            "properties": {}
+          }
+        ]
+      },
+      "expect": {
+        "status": 403
+      }
+    },
+    {
+      "name": "a grant under an unlisted policy version is refused and stores nothing",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/analytics/consent",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "state": "granted",
+        "policyVersion": "2025-01"
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "error": "unsupported_policy_version",
+          "supportedPolicyVersions": [
+            "2026-09"
+          ]
+        }
+      }
+    },
+    {
+      "name": "so events are still refused",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/analytics/events",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "events": [
+          {
+            "eventId": "${uuid:e2}",
+            "eventName": "app_started",
+            "occurredAt": "${now}",
+            "properties": {}
+          }
+        ]
+      },
+      "expect": {
+        "status": 403
+      }
+    },
+    {
+      "name": "a grant under 2026-09 is recorded",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/analytics/consent",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "state": "granted",
+        "policyVersion": "2026-09"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "state": "granted",
+          "policyVersion": "2026-09"
+        }
+      }
+    },
+    {
+      "name": "an identical replay (the next session's first flush) changes nothing",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/analytics/consent",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "state": "granted",
+        "policyVersion": "2026-09"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "state": "granted",
+          "policyVersion": "2026-09"
+        }
+      }
+    },
+    {
+      "name": "events are accepted under the grant",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/analytics/events",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "events": [
+          {
+            "eventId": "${uuid:e3}",
+            "eventName": "app_started",
+            "occurredAt": "${now}",
+            "properties": {}
+          }
+        ]
+      },
+      "expect": {
+        "status": 202,
+        "body": {
+          "accepted": 1
+        }
+      }
+    },
+    {
+      "name": "a withdrawal under any version is always recorded",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/analytics/consent",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "state": "denied",
+        "policyVersion": "2025-01"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "state": "denied",
+          "policyVersion": "2025-01"
+        }
+      }
+    },
+    {
+      "name": "and stops events at once",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/analytics/events",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "events": [
+          {
+            "eventId": "${uuid:e4}",
+            "eventName": "app_started",
+            "occurredAt": "${now}",
+            "properties": {}
+          }
+        ]
+      },
+      "expect": {
+        "status": 403
+      }
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import { describe, it } from "node:test";
 import { parseClientHeader, parseSaveCapabilities } from "../src/elevenwardClientGate.js";
 import {
@@ -138,6 +139,31 @@ describe("contract transcripts", () => {
       const missing = FLUTTER_ENDPOINTS.filter(([method, pattern]) => !requests.some(([m, path]) => m === method && pattern.test(path)))
         .map(([method, pattern]) => `${method} ${pattern}`);
       assert.deepEqual(missing, [], `${set} transcripts skip shipped endpoints`);
+    }
+  });
+
+  it("covers successful archive and restore of a pinned retired Flutter career for both installed clients", () => {
+    const manifest = JSON.parse(readFileSync(new URL("./contracts/fixtures/flutter-1.2.0-retired.manifest.json", import.meta.url), "utf8"));
+    const bytes = readFileSync(new URL(`./contracts/fixtures/${manifest.fixture}`, import.meta.url));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), manifest.sha256);
+    assert.equal(createHash("sha256").update(gunzipSync(bytes)).digest("hex"), manifest.uncompressedSha256);
+    assert.equal(manifest.flutterCommit, "caaabc4");
+    const fixture = `${manifest.fixture}#flutter-retired`;
+    const snapshot = loadFixture(fixture);
+    assert.equal(snapshot.rulesVersion, "2026.5");
+    assert.equal(snapshot.phase, "retired");
+    assert.equal(snapshot.retired, true);
+    assert.equal(snapshot.seasonHistory.length, 16);
+    for (const set of ["flutter-1.2.0", "flutter-1.2.1"]) {
+      const transcript = transcripts.find((item) => item.file === `${set}/04-retired-career-archive.json`);
+      assert.ok(transcript, set);
+      const upload = transcript.steps.find((step) => step.method === "POST" && step.path === "/career-archives");
+      assert.equal(upload.expect.status, 201, set);
+      assert.deepEqual(substitute(upload.body.snapshot, new Map()), snapshot, set);
+      const restore = transcript.steps.find((step) => step.method === "GET" && step.path === "/career-archives");
+      assert.deepEqual(substitute(restore.expect.body.archives, new Map()), [
+        { careerId: snapshot.careerId, snapshot, legacyScore: snapshot.legacyScore },
+      ], set);
     }
   });
 

@@ -1,0 +1,227 @@
+{
+  "client": "unity-2.0",
+  "title": "Unity: session issue, sliding refresh, install binding, reinstall, sign-out, provider switch",
+  "source": "PROVISIONAL (hand-built from docs/ELEVENWARD_SESSIONS.md and the auth routes; Unity has no live services client yet). Replace with the Unity LocalBackend recording.",
+  "steps": [
+    {
+      "name": "sign in with Apple from install A (the session is bound to A)",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "provider": "apple"
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{43}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "token": "accessToken",
+        "appleAccountId": "account.id",
+        "issuedExpiry": "expiresAt"
+      }
+    },
+    {
+      "name": "GET /account from install A validates the session and slides its expiry",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": "${appleAccountId}",
+            "provider": "apple"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      }
+    },
+    {
+      "name": "binding again from A is a no-op",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/session/install",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "installBound": true,
+          "alreadyBound": true
+        }
+      }
+    },
+    {
+      "name": "after a reinstall (new install ID B) the surviving token gets 401",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallB_9876543210"
+      },
+      "expect": {
+        "status": 401
+      }
+    },
+    {
+      "name": "and the session never comes back for install A",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 401
+      }
+    },
+    {
+      "name": "a deliberate sign-in from B issues a new token for the same account",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "headers": {
+        "x-elevenward-install": "unityInstallB_9876543210"
+      },
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": "${appleAccountId}",
+            "provider": "apple"
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{43}$",
+            "$not": "${token}"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "token2": "accessToken"
+      }
+    },
+    {
+      "name": "sign-out revokes only that token",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/sign-out",
+      "auth": "${token2}",
+      "headers": {
+        "x-elevenward-install": "unityInstallB_9876543210"
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "the signed-out token gets 401",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token2}",
+      "headers": {
+        "x-elevenward-install": "unityInstallB_9876543210"
+      },
+      "expect": {
+        "status": 401
+      }
+    },
+    {
+      "name": "a repeated sign-out also gets 401 (the client clears and stops)",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/sign-out",
+      "auth": "${token2}",
+      "headers": {
+        "x-elevenward-install": "unityInstallB_9876543210"
+      },
+      "expect": {
+        "status": 401
+      }
+    },
+    {
+      "name": "a Google sign-in with the same person is a different account (no merging)",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/google",
+      "headers": {
+        "x-elevenward-install": "unityInstallB_9876543210"
+      },
+      "body": {
+        "idToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string",
+              "$not": "${appleAccountId}"
+            },
+            "provider": "google"
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{43}$"
+          }
+        }
+      }
+    },
+    {
+      "name": "a malformed install ID refuses the sign-in",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "headers": {
+        "x-elevenward-install": "bad install id"
+      },
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "invalid_install_id"
+        }
+      }
+    }
+  ]
+}

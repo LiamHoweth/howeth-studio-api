@@ -322,6 +322,33 @@ export function createElevenwardDatabase(connectionString = elevenwardDatabaseUr
       return result.rows[0] ?? null;
     },
 
+    // Binds an unbound, live session to an install (POST /auth/session/install). Returns "bound" when this call bound
+    // it, "already_bound" when it was bound to this install, and "foreign" when a concurrent call bound it to another
+    // install first (that session is then revoked, exactly as a foreign install ID revokes it on lookup), or null when
+    // the session is gone.
+    async bindSessionInstall(tokenHash, installIdHash) {
+      const pool_ = requirePool();
+      const bound = await pool_.query(
+        `UPDATE elevenward.sessions SET install_id_hash = $2
+         WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now() AND install_id_hash IS NULL
+         RETURNING id`,
+        [tokenHash, installIdHash]
+      );
+      if (bound.rowCount) return "bound";
+      const current = await pool_.query(
+        `SELECT install_id_hash FROM elevenward.sessions
+         WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()`,
+        [tokenHash]
+      );
+      if (!current.rowCount) return null;
+      if (current.rows[0].install_id_hash === installIdHash) return "already_bound";
+      await pool_.query(
+        "UPDATE elevenward.sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL",
+        [tokenHash]
+      );
+      return "foreign";
+    },
+
     async revokeSession(tokenHash) {
       await requirePool().query(
         "UPDATE elevenward.sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL",

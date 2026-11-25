@@ -1,7 +1,7 @@
 // Franchise cloud saves (contract elevenward-franchise-sync/1, docs/ELEVENWARD_FRANCHISE_SYNC.md).
 //
-// The source contract is the Unity core's FranchiseSnapshot (Runtime/Franchise~): schema 1, rules
-// franchise.2026.1-franchise.2026.4, written by FranchiseSnapshot.Encode() and checksummed by
+// The source contract is the Unity core's FranchiseSnapshot (Runtime/Franchise): schema 1, rules
+// franchise.2026.1-franchise.2026.5, written by FranchiseSnapshot.Encode() and checksummed by
 // FranchiseSaveStore as SHA-256 over those exact UTF-8 bytes. The cloud stores those bytes unchanged and never
 // re-encodes them: the server's sorted-key canonical JSON (Career slots) is not interchangeable with the Dart/C#
 // insertion-ordered encoding, and a re-encoded snapshot would fail the App's canonical-source check.
@@ -14,7 +14,7 @@ export const FRANCHISE_SCHEMA_VERSION = 1;
 // Executable Franchise rules, oldest first. A new rules ID is appended with its validation and a migration
 // widening the franchise_slots rules check; an existing entry never changes.
 export const FRANCHISE_RULES_VERSIONS = Object.freeze([
-  "franchise.2026.1", "franchise.2026.2", "franchise.2026.3", "franchise.2026.4"
+  "franchise.2026.1", "franchise.2026.2", "franchise.2026.3", "franchise.2026.4", "franchise.2026.5"
 ]);
 const RULES_ORDER = new Map(FRANCHISE_RULES_VERSIONS.map((rules, index) => [rules, index]));
 export const FRANCHISE_SLOT_COUNT = 5; // FranchiseSaveStore.Capacity
@@ -34,8 +34,22 @@ const RULES_KEYS = Object.freeze({
   "franchise.2026.1": [],
   "franchise.2026.2": ["discipline"],
   "franchise.2026.3": ["discipline", "economy"],
-  "franchise.2026.4": ["discipline", "economy", "clubDevelopment"]
+  "franchise.2026.4": ["discipline", "economy", "clubDevelopment"],
+  // A .4 save plus the season systems the explicit EnableSeasonSystems opt-in adds (FranchiseSeasonSystems).
+  "franchise.2026.5": ["discipline", "economy", "clubDevelopment", "seasonSystems"]
 });
+// FranchiseSeasonSystems / FranchiseEconomy bounds (franchise.2026.5, policyVersion 1).
+const SEASON_SYSTEMS_KEYS = ["policyVersion", "eventsEnabled", "shortlist", "loans", "objectives", "ledger", "seenEvents"];
+const SEASON_SYSTEMS_OPTIONAL_KEYS = ["lastLedger", "pendingEvent"];
+const LEDGER_LINES = ["matchday", "sponsor", "prize", "rewards", "eventIncome", "eventCosts", "wages", "fees",
+  "transferSpend", "transferIncome"];
+const OBJECTIVE_KINDS = ["LeagueFinish", "CupWins", "LeagueGoals"];
+const MAXIMUM_SHORTLIST = 24;
+const MAXIMUM_LOANS_EACH_WAY = 4;
+const MAXIMUM_ROSTER = 30;
+const MAXIMUM_WEEKLY_WAGE = 10_000;
+const MONEY_LIMIT = 1_000_000_000_000;
+const DEBT_LIMIT = 1_000_000_000;
 // Save IDs are immutable non-empty strings in the core (not necessarily UUIDs). The cloud bounds them; new
 // saves should use a UUIDv4 (docs/ELEVENWARD_FRANCHISE_SYNC.md).
 export const FRANCHISE_ID_PATTERN = /^[A-Za-z0-9._:#-]{1,64}$/;
@@ -102,6 +116,101 @@ function validHistory(history, season) {
     if (!object(record) || !int(record.season, previous + 1, season - 1) || !int(record.rank, 1, 1000) ||
         !int(record.points, 0, 10_000) || !text(record.leagueId) || !text(record.nextLeagueId)) return false;
     previous = record.season;
+  }
+  return true;
+}
+
+const exactKeys = (value, keys) => {
+  const actual = Object.keys(value);
+  return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
+};
+
+function validProgressRow(row, playerId) {
+  return object(row) && exactKeys(row, ["playerId", "experience", "points", "trainingWeeks"]) && row.playerId === playerId &&
+    int(row.experience, 0, 10_000) && int(row.points, 0, 999) && int(row.trainingWeeks, 0, 1_000);
+}
+
+// FranchiseSeasonLedger.ToJson: season, objectivesMet, then every line in order.
+function validLedger(ledger) {
+  return object(ledger) && exactKeys(ledger, ["season", "objectivesMet", ...LEDGER_LINES]) && int(ledger.season, 1, 10_000) &&
+    int(ledger.objectivesMet, 0, 3) && LEDGER_LINES.every((line) => int(ledger[line], 0, MONEY_LIMIT));
+}
+
+/**
+ * franchise.2026.5 `seasonSystems` (FranchiseSeasonSystems.ToJson/Validate): exact key order, the constructor's bounds
+ * and the cross-checks against the saved snapshot a server can make without the world definition or event catalog.
+ */
+function validSeasonSystems(systems, snapshot, ownIds) {
+  if (!object(systems)) return false;
+  // The seven required keys in order, then lastLedger and pendingEvent when present, in that order.
+  const expected = [...SEASON_SYSTEMS_KEYS, ...SEASON_SYSTEMS_OPTIONAL_KEYS.filter((key) => Object.hasOwn(systems, key))];
+  if (!exactKeys(systems, expected)) return false;
+  const { world, economy, squad, week, seasonComplete, clubId } = snapshot;
+  if (systems.policyVersion !== 1 || typeof systems.eventsEnabled !== "boolean") return false;
+
+  // Shortlist: bounded, unique, ordinal order (C# string.CompareOrdinal and JS code-unit order agree).
+  const { shortlist } = systems;
+  if (!Array.isArray(shortlist) || shortlist.length > MAXIMUM_SHORTLIST || !shortlist.every(text)) return false;
+  for (let index = 1; index < shortlist.length; index += 1) if (!(shortlist[index - 1] < shortlist[index])) return false;
+
+  // Loans: sorted by player, unique, bounded each way, this season, another saved-world club.
+  const { loans } = systems;
+  if (!Array.isArray(loans)) return false;
+  let loansIn = 0;
+  let loansOut = 0;
+  let previous = null;
+  for (const loan of loans) {
+    if (!object(loan)) return false;
+    const outgoing = loan.direction === "Out";
+    const base = ["playerId", "clubId", "direction", "season", "weeklyWage", "ourSharePercent"];
+    if (!exactKeys(loan, outgoing ? [...base, "contractExpiresAfterSeason", "progress"] : base)) return false;
+    if (!text(loan.playerId) || (previous !== null && !(previous < loan.playerId))) return false;
+    previous = loan.playerId;
+    if (!["In", "Out"].includes(loan.direction) || !text(loan.clubId) || loan.clubId === clubId ||
+        !leagueOf(world, loan.clubId) || loan.season !== world.season || !int(loan.weeklyWage, 1, MAXIMUM_WEEKLY_WAGE) ||
+        ![50, 100].includes(loan.ourSharePercent)) return false;
+    if (outgoing) {
+      loansOut += 1;
+      if (loan.ourSharePercent !== 50 || !int(loan.contractExpiresAfterSeason, loan.season, INT32_MAX) ||
+          !validProgressRow(loan.progress, loan.playerId) || ownIds.has(loan.playerId)) return false;
+      const host = economy.otherSquads.find((other) => object(other) && other.clubId === loan.clubId);
+      if (!host || !Array.isArray(host.players) || !host.players.some((player) => object(player) && player.id === loan.playerId)) return false;
+      if (Array.isArray(economy.departedProgress) &&
+          economy.departedProgress.some((row) => object(row) && row.playerId === loan.playerId)) return false;
+    } else {
+      loansIn += 1;
+      const contract = economy.contracts.find((row) => row.playerId === loan.playerId);
+      const share = Math.floor((loan.weeklyWage * loan.ourSharePercent + 99) / 100);
+      if (!ownIds.has(loan.playerId) || !contract || contract.expiresAfterSeason !== world.season ||
+          contract.weeklyWage !== share || contract.safetyExtension !== false) return false;
+    }
+  }
+  if (loansIn > MAXIMUM_LOANS_EACH_WAY || loansOut > MAXIMUM_LOANS_EACH_WAY || squad.players.length + loansOut > MAXIMUM_ROSTER) return false;
+
+  // Objectives: at most one of each kind, in kind order.
+  const { objectives } = systems;
+  if (!Array.isArray(objectives) || objectives.length > OBJECTIVE_KINDS.length) return false;
+  let lastKind = -1;
+  for (const objective of objectives) {
+    if (!object(objective) || !exactKeys(objective, ["kind", "target", "reward"])) return false;
+    const kind = OBJECTIVE_KINDS.indexOf(objective.kind);
+    if (kind <= lastKind || !int(objective.target, 1, 999) || !int(objective.reward, 0, DEBT_LIMIT)) return false;
+    lastKind = kind;
+  }
+
+  // The season's books belong to the saved season; last season's precede them.
+  if (!validLedger(systems.ledger) || systems.ledger.season !== world.season) return false;
+  if (systems.lastLedger !== undefined && (!validLedger(systems.lastLedger) || systems.lastLedger.season >= systems.ledger.season)) return false;
+
+  const { seenEvents } = systems;
+  if (!Array.isArray(seenEvents) || seenEvents.length > FRANCHISE_SEASON_WEEKS || !seenEvents.every(text) ||
+      new Set(seenEvents).size !== seenEvents.length) return false;
+
+  // A pending event waits for the next week to play, and only while events are switched on.
+  if (systems.pendingEvent !== undefined) {
+    const pending = systems.pendingEvent;
+    if (!object(pending) || !exactKeys(pending, ["eventId", "season", "week"]) || !text(pending.eventId) ||
+        !systems.eventsEnabled || pending.season !== world.season || pending.week !== week || seasonComplete) return false;
   }
   return true;
 }
@@ -196,6 +305,7 @@ export function validateFranchiseSource(source) {
       if (!snapshotPin) return null;
     }
   }
+  if (snapshot.seasonSystems !== undefined && !validSeasonSystems(snapshot.seasonSystems, snapshot, ownIds)) return null;
   return {
     franchiseId: id,
     schemaVersion: FRANCHISE_SCHEMA_VERSION,
