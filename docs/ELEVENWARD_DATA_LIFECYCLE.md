@@ -57,6 +57,16 @@ always complete when the account exists:
    token that no configured key can decrypt, are abandoned with an alert. The job
    payload is erased when a job completes or is abandoned.
 
+Feedback tickets are not linked to accounts, so account deletion does not reach
+them. A player who asks for a ticket's personal data to be erased is handled by
+staff: `POST /v1/elevenward/admin/feedback/{id}/erasure` with
+`{"confirm":"erase"}` (operator role and CSRF token, or the console's "Erase
+personal data" button) blanks that ticket's reply email, message and diagnostics
+through `elevenward.erase_feedback_submission`, keeps its category, status,
+support code and dates, and writes a `feedback_erased` staff audit row in the same
+transaction. Repeating it is harmless. Elevenward tickets are otherwise purged 12
+months after they arrive.
+
 Provider jobs:
 
 - `apple_refresh_token`: Apple `/auth/revoke`. `invalid_grant` means already gone.
@@ -113,6 +123,7 @@ per-table counts in `maintenance_runs`.
 | `elevenward.content_releases` | indefinite: no personal data; old content pins must stay executable | account deletion / none | not personal data |
 | `elevenward.weekly_challenges` | indefinite: no personal data; immutable challenge definitions | account deletion / none | not personal data |
 | `elevenward.maintenance_runs` | one row per job, overwritten: no personal data | account deletion / none | not personal data |
+| `elevenward.staff_users` | while the person has staff access; disabled rows stay to name the actor in the staff audit | account deletion / none | not player data (staff identity) |
 | `elevenward.sessions` | until expiry (90-day sliding) or 30 days after sign-out | scheduled purge | Optional accounts |
 | `elevenward.idempotency_keys` | 7 days | scheduled purge | Optional accounts |
 | `elevenward.sync_conflicts` | pending: until resolved or account deletion; resolved: 30 days after resolution | scheduled purge | Optional accounts |
@@ -122,6 +133,7 @@ per-table counts in `maintenance_runs`.
 | `elevenward.deletion_challenges` | until expiry (15 minutes) | scheduled purge | Retention and deletion |
 | `elevenward.deletion_audits` | 24 months (hashed account ID, method and time only) | scheduled purge | Retention and deletion |
 | `elevenward.provider_revocation_jobs` | payload erased on completion or after 30 days of retries; job row 90 days after finishing | scheduled purge | Retention and deletion |
+| `elevenward.staff_sessions` | 12 hours (30-minute idle limit); expired or revoked rows 30 days | scheduled purge | not player data (staff identity) |
 | `elevenward.staff_actions` | 24 months | scheduled purge | not player data (staff audit) |
 | `elevenward.leaderboard_username_reports` | 12 months after the report | scheduled purge | Public leaderboards |
 | `elevenward.friend_invites` | until expiry (24 hours) | scheduled purge | Optional accounts (friends) |
@@ -131,4 +143,5 @@ per-table counts in `maintenance_runs`.
 | `elevenward.revenuecat_pending_events` | 13 months unless linked to an account sooner | scheduled purge | Purchases |
 | `elevenward.webhook_failures` | 90 days (failure category only) | scheduled purge | Purchases |
 | `public.feedback_submissions` | 12 months (no account link; optional contact email) | shared purge | Contact / support (not yet stated in the Elevenward policy) |
+| `elevenward.feedback_expired` | 12 months (the Elevenward rows of public.feedback_submissions) | scheduled purge (view over the shared inbox) | Contact / support (not yet stated in the Elevenward policy) |
 

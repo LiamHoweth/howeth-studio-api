@@ -21,6 +21,7 @@ export const RETENTION_POLICY = Object.freeze([
   { id: "content_releases", table: "elevenward.content_releases", period: "indefinite: no personal data; old content pins must stay executable", policy: "not personal data", purge: null },
   { id: "weekly_challenges", table: "elevenward.weekly_challenges", period: "indefinite: no personal data; immutable challenge definitions", policy: "not personal data", purge: null },
   { id: "maintenance_runs", table: "elevenward.maintenance_runs", period: "one row per job, overwritten: no personal data", policy: "not personal data", purge: null },
+  { id: "staff_users", table: "elevenward.staff_users", period: "while the person has staff access; disabled rows stay to name the actor in the staff audit", policy: "not player data (staff identity)", purge: null },
 
   // Time-bounded data purged by the scheduled job.
   { id: "sessions", table: "elevenward.sessions", period: "until expiry (90-day sliding) or 30 days after sign-out", policy: "Optional accounts",
@@ -41,6 +42,8 @@ export const RETENTION_POLICY = Object.freeze([
     purge: "DELETE FROM elevenward.deletion_audits WHERE completed_at < now() - interval '24 months'" },
   { id: "provider_revocation_jobs", table: "elevenward.provider_revocation_jobs", period: "payload erased on completion or after 30 days of retries; job row 90 days after finishing", policy: "Retention and deletion",
     purge: "DELETE FROM elevenward.provider_revocation_jobs WHERE status <> 'pending' AND finished_at < now() - interval '90 days'" },
+  { id: "staff_sessions", table: "elevenward.staff_sessions", period: "12 hours (30-minute idle limit); expired or revoked rows 30 days", policy: "not player data (staff identity)",
+    purge: "DELETE FROM elevenward.staff_sessions WHERE expires_at < now() - interval '30 days' OR revoked_at < now() - interval '30 days'" },
   { id: "staff_actions", table: "elevenward.staff_actions", period: "24 months", policy: "not player data (staff audit)",
     purge: "DELETE FROM elevenward.staff_actions WHERE created_at < now() - interval '24 months'" },
   { id: "leaderboard_username_reports", table: "elevenward.leaderboard_username_reports", period: "12 months after the report", policy: "Public leaderboards",
@@ -58,9 +61,14 @@ export const RETENTION_POLICY = Object.freeze([
   { id: "webhook_failures", table: "elevenward.webhook_failures", period: "90 days (failure category only)", policy: "Purchases",
     purge: "DELETE FROM elevenward.webhook_failures WHERE created_at < now() - interval '90 days'" },
 
-  // Shared studio inbox: purged for every product by database.purgeExpiredData().
+  // Shared studio inbox: purged by database.purgeExpiredData() (every product while it runs as the owner; only
+  // other products' rows as studio_app, migration 019), and its Elevenward rows by this job through
+  // elevenward.feedback_expired. A player's erasure request blanks one ticket earlier (POST
+  // /admin/feedback/:id/erasure).
   { id: "feedback_submissions", table: "public.feedback_submissions", period: "12 months (no account link; optional contact email)", policy: "Contact / support (not yet stated in the Elevenward policy)",
-    purge: null, purgedBy: "shared database.purgeExpiredData: DELETE FROM feedback_submissions WHERE created_at < now() - interval '12 months'" }
+    purge: null, purgedBy: "shared database.purgeExpiredData: DELETE FROM feedback_submissions WHERE created_at < now() - interval '12 months'; Elevenward rows also by feedback_expired below" },
+  { id: "feedback_expired", table: "elevenward.feedback_expired", period: "12 months (the Elevenward rows of public.feedback_submissions)", policy: "Contact / support (not yet stated in the Elevenward policy)",
+    purge: "DELETE FROM elevenward.feedback_expired WHERE created_at < now() - interval '12 months'" }
 ]);
 
 export const RETENTION_PURGES = RETENTION_POLICY.filter((entry) => entry.purge);

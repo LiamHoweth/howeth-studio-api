@@ -650,9 +650,10 @@ describe("Elevenward isolated API", () => {
     assert.equal(operations.status, 200);
     const operationsBody = await operations.json();
     assert.equal(operationsBody.summary.publishedRelease, "2026.2.0");
+    // The moderation action from the username-report test above is audited too (migration 017).
     assert.deepEqual(
       operationsBody.actions.map((action) => action.action),
-      ["content_release_created", "content_release_published", "content_release_rollback"]
+      ["username_report_resolved", "content_release_created", "content_release_published", "content_release_rollback"]
     );
   });
 

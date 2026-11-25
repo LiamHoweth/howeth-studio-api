@@ -81,7 +81,8 @@ try {
   const objects = new Map();
   const app = createApp({
     database: { async ping() { return true; } },
-    env: { ADMIN_API_KEY: "verify-admin" },
+    // The shared key is break-glass once staff are enrolled (migration 017); this script uses it on purpose.
+    env: { ADMIN_API_KEY: "verify-admin", ELEVENWARD_STAFF_BREAK_GLASS: "1" },
     elevenwardDatabase: db,
     elevenwardContentStore: {
       configured: true,

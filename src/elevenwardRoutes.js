@@ -9,6 +9,8 @@ import { silentAlerts } from "./elevenwardAlerts.js";
 import { createHealthProbe, createTrafficCounter } from "./elevenwardHealth.js";
 import { apiOrigins, localizeAssetUrl } from "./elevenwardOrigins.js";
 import { classifyRevenueCatEvent } from "./elevenwardRevenueCat.js";
+import { STAFF_ROLES, createStaffAuth } from "./elevenwardStaffAuth.js";
+import { staffSignInPage, staffSignInScript } from "./elevenwardStaffSignInPage.js";
 import {
   canonicalJson,
   leaderboardRejection,
@@ -161,12 +163,16 @@ export function createElevenwardRouter({
   revocationWorker = null,
   immediateRevocationMs = 3_000,
   traffic = createTrafficCounter(),
-  health = {}
+  health = {},
+  staffNow = () => Date.now()
 }) {
   const router = express.Router();
   const origins = apiOrigins(env);
   const policyVersions = analyticsPolicyVersions(env);
   const healthProbe = createHealthProbe({ database, env, contentStore, alerts, traffic, ...health });
+  // Staff: per-person sessions (docs/ELEVENWARD_STAFF_IDENTITY.md); the shared Basic credential and
+  // ADMIN_API_KEY only while break-glass is open.
+  const staffAuth = createStaffAuth({ database, env, legacyActor: (req) => staffActor(req, env), alerts, now: staffNow });
   // Count response classes (5xx, provider sign-in failures, sync conflicts,
   // client refusals) for the monitor. Routes keep raising their own alerts.
   router.use(traffic.middleware());
@@ -203,7 +209,7 @@ export function createElevenwardRouter({
     try {
       const monitorToken = typeof env.ELEVENWARD_MONITOR_TOKEN === "string" && env.ELEVENWARD_MONITOR_TOKEN.length >= 32
         ? env.ELEVENWARD_MONITOR_TOKEN : null;
-      const detailed = Boolean((monitorToken && secureEqual(bearer(req), monitorToken)) || staffActor(req, env));
+      const detailed = Boolean((monitorToken && secureEqual(bearer(req), monitorToken)) || await staffAuth.identify(req));
       const result = await healthProbe.run({ detailed });
       res.set("Cache-Control", "no-store");
       return res.status(result.httpStatus).json(result.body);
@@ -228,26 +234,77 @@ export function createElevenwardRouter({
     }
   }
 
-  function requireStaff(req, res, next) {
-    const actorHash = staffActor(req, env);
-    if (actorHash) {
-      req.elevenwardStaffActorHash = actorHash;
-      return next();
-    }
-    res.set("WWW-Authenticate", 'Basic realm="Elevenward content studio", charset="UTF-8"');
-    return res.status(401).json({ error: "Unauthorized" });
+  // Reads need viewer, writes operator, staff administration admin. Writes also need the CSRF token.
+  const requireStaff = staffAuth.requireRole();
+  const requireViewer = staffAuth.requireRole("viewer");
+  const requireAdmin = staffAuth.requireRole("admin");
+
+  // Who is acting, for audit rows written inside a database transaction.
+  function auditActor(req) {
+    return { actorHash: req.elevenwardStaffActorHash, actorStaffId: req.elevenwardStaff?.id ?? null };
   }
 
-  async function auditStaff(req, action, resourceId, metadata = {}) {
+  async function auditStaff(req, action, resourceId, metadata = {}, resourceType = "content_release") {
     if (!database.recordStaffAction) return;
     await database.recordStaffAction({
       actorHash: req.elevenwardStaffActorHash,
+      actorStaffId: req.elevenwardStaff?.id ?? null,
       action,
-      resourceType: "content_release",
+      resourceType,
       resourceId,
       metadata
     });
   }
+
+  router.get("/staff/sign-in", (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.type("html").send(staffSignInPage());
+  });
+  router.get("/staff/sign-in.js", (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.type("js").send(staffSignInScript);
+  });
+  router.post("/staff/sessions", staffAuth.signIn);
+  router.get("/staff/session", requireViewer, (req, res) => {
+    if (!req.elevenwardStaff) return res.json({ staff: null, sharedCredential: true });
+    return res.json({ staff: req.elevenwardStaff });
+  });
+  router.delete("/staff/session", requireViewer, staffAuth.signOut);
+
+  router.get("/admin/staff", requireAdmin, async (_req, res, next) => {
+    try {
+      return res.json({ staff: await database.listStaffUsers() });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  router.patch("/admin/staff/:id", requireAdmin, async (req, res, next) => {
+    try {
+      const { role, disabled } = req.body ?? {};
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) return res.status(404).json({ error: "Staff member not found" });
+      if ((role !== undefined && !STAFF_ROLES.includes(role)) || (disabled !== undefined && typeof disabled !== "boolean") ||
+        (role === undefined && disabled === undefined)) {
+        return res.status(400).json({ error: "Send role (viewer, operator or admin) and/or disabled (boolean)" });
+      }
+      // No self-lockout: an admin cannot remove their own admin role or access.
+      if (req.elevenwardStaff?.id === req.params.id.toLowerCase() && (disabled === true || (role && role !== "admin"))) {
+        return res.status(409).json({ error: "staff_cannot_lock_out_self" });
+      }
+      const result = await database.updateStaffUser(req.params.id.toLowerCase(), { role, disabled });
+      if (!result) return res.status(404).json({ error: "Staff member not found" });
+      const { before, after } = result;
+      if (before.role !== after.role) {
+        await auditStaff(req, "staff_role_changed", after.id, { from: before.role, to: after.role }, "staff_user");
+      }
+      if (Boolean(before.disabledAt) !== Boolean(after.disabledAt)) {
+        await auditStaff(req, after.disabledAt ? "staff_disabled" : "staff_enabled", after.id, {}, "staff_user");
+      }
+      return res.json({ staff: after });
+    } catch (error) {
+      return next(error);
+    }
+  });
 
   installElevenwardFeatureRoutes(router, { database, requireAccount, requireStaff, ...(replayChallenge ? { replayChallenge } : {}) });
   installElevenwardFranchiseRoutes(router, { database, requireAccount });
@@ -638,7 +695,57 @@ export function createElevenwardRouter({
         return res.status(400).json({ error: "Invalid moderation action" });
       }
       const updated = await database.resolveUsernameReport(req.params.id, action);
+      if (updated) await auditStaff(req, "username_report_resolved", String(req.params.id), { action }, "username_report");
       return updated ? res.json(updated) : res.status(404).json({ error: "Report not found" });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  // Elevenward rows of the shared feedback inbox (player messages, optional contact email), through the
+  // scoped elevenward.feedback_inbox view. Reading needs viewer, changing a status operator + CSRF; both
+  // are audited against the person (the shared credential only while break-glass is open, with no person).
+  const FEEDBACK_STATUSES = ["new", "reviewed", "resolved"];
+  router.get("/admin/feedback", requireViewer, async (req, res, next) => {
+    try {
+      const status = req.query.status ?? null;
+      if ((status !== null && !FEEDBACK_STATUSES.includes(status)) || Object.keys(req.query).some((key) => key !== "status")) {
+        return res.status(400).json({ error: "Send status (new, reviewed or resolved) or nothing" });
+      }
+      const inbox = await database.getElevenwardFeedbackInbox({ status, limit: 100 });
+      await auditStaff(req, "feedback_inbox_viewed", "elevenward", { status, returned: inbox.submissions.length }, "feedback_inbox");
+      res.set("Cache-Control", "no-store");
+      return res.json(inbox);
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  router.patch("/admin/feedback/:id", requireStaff, async (req, res, next) => {
+    try {
+      const status = req.body?.status;
+      if (!FEEDBACK_STATUSES.includes(status)) return res.status(400).json({ error: "Invalid feedback status" });
+      if (typeof req.params.id !== "string" || req.params.id.length > 100) return res.status(404).json({ error: "Feedback not found" });
+      const result = await database.updateElevenwardFeedbackStatus(req.params.id, status, auditActor(req));
+      if (!result) return res.status(404).json({ error: "Feedback not found" });
+      res.set("Cache-Control", "no-store");
+      return res.json(result.after);
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  // A player's request to erase what they sent (support runbook, deletion requests): blanks the contact
+  // email, message and diagnostics of one ticket. Operator + CSRF, audited with the person in the same
+  // transaction. Repeating it is harmless.
+  router.post("/admin/feedback/:id/erasure", requireStaff, async (req, res, next) => {
+    try {
+      if (typeof req.params.id !== "string" || req.params.id.length > 100) return res.status(404).json({ error: "Feedback not found" });
+      if (req.body?.confirm !== "erase") return res.status(400).json({ error: "Send confirm: \"erase\"" });
+      const erased = await database.eraseElevenwardFeedback(req.params.id, auditActor(req));
+      if (!erased) return res.status(404).json({ error: "Feedback not found" });
+      res.set("Cache-Control", "no-store");
+      return res.json({ erasure: erased });
     } catch (error) {
       return next(error);
     }
@@ -710,12 +817,12 @@ export function createElevenwardRouter({
     }
   });
 
-  router.post("/admin/content/validate", requireStaff, (req, res) => {
+  router.post("/admin/content/validate", requireViewer, (req, res) => {
     const report = validateContentBundle(req.body);
     return res.status(report.valid ? 200 : 422).json(report);
   });
 
-  router.post("/admin/content/preview", requireStaff, (req, res) => {
+  router.post("/admin/content/preview", requireViewer, (req, res) => {
     const report = validateContentBundle(req.body);
     return res.status(report.valid ? 200 : 422).json({
       ...report,
@@ -830,5 +937,8 @@ export function createElevenwardRouter({
     }
   });
 
+  // The studio console (src/app.js) opens /admin with a staff session and applies the same
+  // break-glass rule to Elevenward rows of the shared feedback inbox.
+  router.staffAuth = staffAuth;
   return router;
 }

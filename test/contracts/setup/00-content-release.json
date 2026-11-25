@@ -1,0 +1,38 @@
+{
+  "client": "staff",
+  "title": "Publish the launch content release so clients have a manifest",
+  "steps": [
+    {
+      "name": "create the release",
+      "as": "staff",
+      "method": "POST",
+      "path": "/admin/content/releases",
+      "auth": "${adminKey}",
+      "body": {
+        "$fixture": "../../fixtures/elevenward-launch.json"
+      },
+      "expect": {
+        "status": {
+          "$in": [
+            201,
+            409
+          ]
+        }
+      }
+    },
+    {
+      "name": "publish it",
+      "as": "staff",
+      "method": "POST",
+      "path": "/admin/content/releases/2026.2.0/publish",
+      "auth": "${adminKey}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "releaseVersion": "2026.2.0",
+          "status": "published"
+        }
+      }
+    }
+  ]
+}

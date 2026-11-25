@@ -1,0 +1,293 @@
+{
+  "client": "mixed",
+  "title": "One account on Flutter 1.2.0, Flutter 1.2.1 and Unity 2.0: the old clients never see or overwrite a 2026.7 career",
+  "source": "Refusal contract docs/ELEVENWARD_CLIENT_COMPATIBILITY.md (412 for headerless 1.2.0, 409 for declared clients). Flutter steps use the 1.2.0/1.2.1 request shapes; Unity steps are PROVISIONAL.",
+  "steps": [
+    {
+      "name": "sign in with Apple",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": "apple",
+            "usernameStatus": {
+              "$type": "string"
+            },
+            "leaderboardSharingEnabled": {
+              "$type": "boolean"
+            }
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{32,200}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "unityToken": "accessToken"
+      }
+    },
+    {
+      "name": "Unity saves a 2026.7 career in slot 1",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/career-slots/1/sync",
+      "auth": "${unityToken}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:m1}",
+        "snapshot": {
+          "$fixture": "../../fixtures/unity-career-ids.jsonl.gz#new-defender-instant@75"
+        },
+        "publishLeaderboard": false
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "slotIndex": 1
+          }
+        }
+      },
+      "capture": {
+        "unityRev": "slot.revision"
+      }
+    },
+    {
+      "name": "sign in with Apple",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": "apple",
+            "usernameStatus": {
+              "$type": "string"
+            },
+            "leaderboardSharingEnabled": {
+              "$type": "boolean"
+            }
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{32,200}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "oldToken": "accessToken"
+      }
+    },
+    {
+      "name": "Flutter 1.2.0 lists slots: slot 1 is withheld",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/career-slots",
+      "auth": "${oldToken}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "slots": {
+            "$length": 0
+          },
+          "withheldSlots": [
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "Flutter 1.2.0 tries to write slot 1: 412, no conflict object",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/career-slots/1/sync",
+      "auth": "${oldToken}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:m2}",
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-b@0"
+        },
+        "publishLeaderboard": false
+      },
+      "expect": {
+        "status": 412,
+        "body": {
+          "code": "slot_requires_newer_client",
+          "conflict": {
+            "$absent": true
+          }
+        }
+      }
+    },
+    {
+      "name": "Flutter 1.2.0 tries to delete slot 1: 412",
+      "as": "flutter-1.2.0",
+      "method": "DELETE",
+      "path": "/career-slots/1?baseRevision=${unityRev}",
+      "auth": "${oldToken}",
+      "expect": {
+        "status": 412,
+        "body": {
+          "code": "slot_requires_newer_client"
+        }
+      }
+    },
+    {
+      "name": "sign in with Apple",
+      "as": "flutter-1.2.1",
+      "method": "POST",
+      "path": "/auth/apple",
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": "apple",
+            "usernameStatus": {
+              "$type": "string"
+            },
+            "leaderboardSharingEnabled": {
+              "$type": "boolean"
+            }
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{32,200}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "newToken": "accessToken"
+      }
+    },
+    {
+      "name": "Flutter 1.2.1 tries to write slot 1: 409 with the code and no conflict object",
+      "as": "flutter-1.2.1",
+      "method": "PUT",
+      "path": "/career-slots/1/sync",
+      "auth": "${newToken}",
+      "body": {
+        "baseRevision": "${unityRev}",
+        "idempotencyKey": "${uuid:m3}",
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-b@0"
+        },
+        "publishLeaderboard": false
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "code": "slot_requires_newer_client",
+          "conflict": {
+            "$absent": true
+          }
+        }
+      }
+    },
+    {
+      "name": "Flutter 1.2.0 can still use another slot",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/career-slots/2/sync",
+      "auth": "${oldToken}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:m4}",
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-b@0"
+        },
+        "publishLeaderboard": false
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "slotIndex": 2
+          }
+        }
+      }
+    },
+    {
+      "name": "Unity sees both careers; its 2026.7 career is untouched",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/career-slots",
+      "auth": "${unityToken}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "slots": {
+            "$length": 2,
+            "$contains": {
+              "slotIndex": 1,
+              "revision": "${unityRev}",
+              "snapshot": {
+                "careerId": "c397ba40-0af2-4d76-8fae-7c40a04c39da",
+                "rulesVersion": "2026.7"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Flutter 1.2.0 never receives a Franchise slot",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/franchise-slots",
+      "auth": "${oldToken}",
+      "expect": {
+        "status": {
+          "$in": [
+            200,
+            404
+          ]
+        }
+      }
+    }
+  ]
+}

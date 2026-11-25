@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { createElevenwardFeaturesDatabase } from "./elevenwardFeaturesDatabase.js";
 import { createElevenwardFranchiseDatabase } from "./elevenwardFranchiseDatabase.js";
+import { createElevenwardStaffDatabase } from "./elevenwardStaffDatabase.js";
 import { rankedSubmissionFromSync, sha256 } from "./elevenwardValidation.js";
 import { RANKED_RULES_VERSIONS, rankedCareerAllowed } from "./elevenwardRules.js";
 import { rulesDowngradeRefusal, slotAccessRefusal } from "./elevenwardClientGate.js";
@@ -201,7 +202,13 @@ async function deleteAccountRecords(client, accountId, accountIdHash, method) {
   return { deleted: true, jobIds };
 }
 
-export function createElevenwardDatabase(connectionString = process.env.DATABASE_URL) {
+// ELEVENWARD_DATABASE_URL is a LOGIN member of the scoped elevenward_app role (migration 016,
+// docs/ELEVENWARD_DB_ROLES.md). Unset, the API keeps using the owner DATABASE_URL; migrations always do.
+export function elevenwardDatabaseUrl(env = process.env) {
+  return env.ELEVENWARD_DATABASE_URL || env.DATABASE_URL;
+}
+
+export function createElevenwardDatabase(connectionString = elevenwardDatabaseUrl()) {
   const pool = connectionString ? new Pool({ connectionString }) : null;
   const requirePool = () => {
     if (!pool) throw new Error("DATABASE_URL is not configured");
@@ -212,6 +219,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
     configured: Boolean(pool),
     ...createElevenwardFeaturesDatabase(requirePool),
     ...createElevenwardFranchiseDatabase(requirePool),
+    ...createElevenwardStaffDatabase(requirePool),
 
     async ping() {
       if (!pool) return false;
@@ -1246,12 +1254,13 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
       return result.rows;
     },
 
-    async recordStaffAction({ actorHash, action, resourceType, resourceId, metadata = {} }) {
+    // actorStaffId names the person (staff session); NULL for the shared break-glass credential.
+    async recordStaffAction({ actorHash, actorStaffId = null, action, resourceType, resourceId, metadata = {} }) {
       await requirePool().query(
         `INSERT INTO elevenward.staff_actions
-           (actor_hash, action, resource_type, resource_id, metadata)
-         VALUES ($1,$2,$3,$4,$5::jsonb)`,
-        [actorHash, action, resourceType, resourceId, JSON.stringify(metadata)]
+           (actor_hash, actor_staff_id, action, resource_type, resource_id, metadata)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb)`,
+        [actorHash, actorStaffId, action, resourceType, resourceId, JSON.stringify(metadata)]
       );
     },
 
@@ -1305,11 +1314,13 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
 
     async listStaffActions(limit = 25) {
       const result = await requirePool().query(
-        `SELECT action, resource_type, resource_id, metadata, created_at
-         FROM elevenward.staff_actions ORDER BY created_at DESC LIMIT $1`,
+        `SELECT a.action, a.resource_type, a.resource_id, a.metadata, a.created_at, a.actor_staff_id, u.email AS actor_email
+         FROM elevenward.staff_actions a LEFT JOIN elevenward.staff_users u ON u.id = a.actor_staff_id
+         ORDER BY a.created_at DESC, a.id DESC LIMIT $1`,
         [Math.min(Math.max(Number(limit) || 25, 1), 100)]
       );
       return result.rows.map((row) => ({
+        actor: row.actor_staff_id ? { staffId: row.actor_staff_id, email: row.actor_email } : { sharedCredential: true },
         action: row.action,
         resourceType: row.resource_type,
         resourceId: row.resource_id,

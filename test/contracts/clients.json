@@ -1,0 +1,32 @@
+{
+  "clients": {
+    "flutter-1.2.0": {
+      "source": "Flutter release 1.2.0 (caaabc4) lib/src/services/elevenward_api.dart _raw(): only accept, content-type and authorization headers",
+      "headers": {
+        "accept": "application/json"
+      }
+    },
+    "flutter-1.2.1": {
+      "source": "Flutter 1.2.1 candidate (commit a2ce3e3) elevenward_api.dart _raw(): ClientIdentity.headerValue and SaveCompatibility.capabilityHeaderValue (save_compatibility.dart:17-32)",
+      "headers": {
+        "accept": "application/json",
+        "x-elevenward-client": "flutter; version=1.2.1; build=10; platform=ios",
+        "x-elevenward-save-capabilities": "rules=2026.1,2026.2,2026.3,2026.4,2026.5; schema=1-14"
+      }
+    },
+    "unity-2.0": {
+      "source": "PROVISIONAL, hand-built from docs/ELEVENWARD_CLIENT_COMPATIBILITY.md and docs/ELEVENWARD_FRANCHISE_SYNC.md (Unity has no live services client yet); replace with the L9 LocalBackend recording",
+      "headers": {
+        "accept": "application/json",
+        "x-elevenward-client": "unity; version=2.0.0; build=1; platform=ios",
+        "x-elevenward-save-capabilities": "rules=2026.1..2026.7; schema=1-14; franchise=franchise.2026.1..franchise.2026.4"
+      }
+    },
+    "staff": {
+      "source": "content publishing with the break-glass ADMIN_API_KEY (setup only)",
+      "headers": {
+        "accept": "application/json"
+      }
+    }
+  }
+}

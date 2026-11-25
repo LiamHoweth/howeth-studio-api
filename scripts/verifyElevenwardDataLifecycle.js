@@ -333,7 +333,7 @@ try {
   const counts = await db.purgeExpiredData();
   for (const id of ["sessions", "sync_conflicts", "friendships", "friend_invites", "challenge_attempts", "leaderboard_username_reports",
     "deletion_audits", "webhook_receipts", "webhook_failures", "revenuecat_pending_events", "provider_revocation_jobs",
-    "analytics_events", "staff_actions"]) {
+    "analytics_events", "staff_actions", "feedback_expired"]) {
     assert.ok(counts[id] >= 1, `${id} purged`);
   }
   const survivors = await pool.query(
@@ -362,7 +362,7 @@ try {
   await shared.purgeExpiredData();
   const feedback = await pool.query("SELECT id FROM feedback_submissions WHERE id = ANY($1::uuid[])", [[oldFeedback, newFeedback]]);
   assert.deepEqual(feedback.rows.map((row) => row.id), [newFeedback]);
-  check("Elevenward feedback older than 12 months is purged by the shared inbox job");
+  check("Elevenward feedback older than 12 months is purged by the Elevenward job (elevenward.feedback_expired) and the shared inbox job keeps newer rows");
 
   console.info(JSON.stringify({ ok: true, checks: results.length, results }, null, 2));
 } finally {

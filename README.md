@@ -54,6 +54,13 @@ are retained without accepting the submitted score into public results.
 5. Railway runs `npm run db:migrate` before deploy, starts the API, and checks `/health`.
 6. Map `api.howethstudio.com` to the API service and use that stable origin in native release builds.
 7. Enable Railway Postgres point-in-time recovery before collecting production events.
+8. Optional hardening, each documented with its rollback: `ELEVENWARD_DATABASE_URL`
+   and `STUDIO_DATABASE_URL` for the scoped `elevenward_app` and `studio_app`
+   database roles (`docs/ELEVENWARD_DB_ROLES.md`; set both for isolation in both
+   directions), and
+   `ELEVENWARD_STAFF_SECRET_KEY` plus enrolled staff for per-person staff sign-in
+   (`docs/ELEVENWARD_STAFF_IDENTITY.md`). Run the client contract suite before every
+   deploy (`docs/ELEVENWARD_PREDEPLOY_CONTRACTS.md`).
 
 Keep `LEGACY_LEADERBOARDS_ENABLED=true` while the account-enabled app rolls out,
 then set it to `false` so anonymous v1 leaderboard reads/writes return HTTP 410.
@@ -100,6 +107,9 @@ ELEVENWARD_REPLAY_EXECUTABLE=/path/to/compiled-helper TASK_TEST_DATABASE_URL=pos
 ELEVENWARD_REPLAY_EXECUTABLE=/path/to/compiled-helper TASK_TEST_DATABASE_URL=postgresql://localhost/disposable node scripts/verifyLatestConflict.js
 TASK_TEST_DATABASE_URL=postgresql://localhost/disposable node scripts/verifyElevenwardDataLifecycle.js
 TASK_TEST_DATABASE_URL=postgresql://localhost/disposable node scripts/verifyElevenwardUnityCareers.js
+TASK_TEST_DATABASE_URL=postgresql://localhost/disposable node scripts/verifyElevenwardIsolation.js
+TASK_TEST_DATABASE_URL=postgresql://localhost/disposable node scripts/verifyElevenwardStaffAuth.js
+TASK_TEST_DATABASE_URL=postgresql://localhost/disposable node scripts/contractSuite.js
 ```
 
 ### Unity careers and mixed-client accounts

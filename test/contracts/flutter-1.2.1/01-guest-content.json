@@ -1,0 +1,74 @@
+{
+  "client": "flutter-1.2.1",
+  "title": "Guest: content manifest, same-origin content object, feedback",
+  "source": "Flutter 1.2.1 (a2ce3e3, same endpoints and bodies; adds the client and capability headers): elevenward_api.dart authenticateApple, account, careerSlotListing, syncCareer, manifest, feedback, analytics consent, entitlements, signOut; api_models.dart fromJson fields; snapshots from elevenward_core at caaabc4 (fixtures/flutter-1.2.0-snapshots.manifest.json)",
+  "steps": [
+    {
+      "name": "content manifest (guest)",
+      "as": "flutter-1.2.1",
+      "method": "GET",
+      "path": "/content/manifest",
+      "expect": {
+        "status": 200,
+        "body": {
+          "releaseVersion": "2026.2.0",
+          "checksum": {
+            "$match": "^sha256:[a-f0-9]{64}$"
+          },
+          "signature": {
+            "$type": "string"
+          },
+          "signatureAlgorithm": "Ed25519",
+          "assets": {
+            "$length": 1,
+            "$each": {
+              "kind": "content-bundle",
+              "url": {
+                "$match": "^https://api\\.howethstudio\\.com/v1/elevenward/content/objects/"
+              }
+            }
+          }
+        }
+      },
+      "capture": {
+        "assetPath": "urlPath:assets.0.url"
+      }
+    },
+    {
+      "name": "download the content object from the same origin",
+      "as": "flutter-1.2.1",
+      "method": "GET",
+      "path": "${assetPath}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "metadata": {
+            "releaseVersion": "2026.2.0"
+          }
+        }
+      }
+    },
+    {
+      "name": "guest feedback",
+      "as": "flutter-1.2.1",
+      "method": "POST",
+      "path": "/feedback",
+      "body": {
+        "submissionId": "${uuid:feedback}",
+        "category": "bug",
+        "message": "Contract suite feedback.",
+        "platform": "ios",
+        "appVersion": "1.2.1"
+      },
+      "expect": {
+        "status": 201,
+        "body": {
+          "received": true,
+          "supportCode": {
+            "$match": "^EW-[0-9A-F]{12}$"
+          }
+        }
+      }
+    }
+  ]
+}

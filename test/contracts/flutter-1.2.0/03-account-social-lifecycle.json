@@ -1,0 +1,1253 @@
+{
+  "client": "flutter-1.2.0",
+  "title": "Account settings, Google sign-in, leaderboards, conflict resolve, slot delete, archives, friends, reports, weekly challenge, analytics events and deletion",
+  "source": "Flutter 1.2.0 (caaabc4) and 1.2.1 (a2ce3e3) elevenward_api.dart: authenticateGoogle, updatePublicUsername, updateLeaderboardSharing, syncCareer, submitLeaderboard, leaderboard, leaderboardPage, resolveConflict, deleteCareerSlot, archives, archive, deleteArchive, setFriendSharing, createFriendCode, requestFriend, friends, respondFriend, reportLeaderboardUsername, blockFriend, unblockFriend, removeFriend, currentChallenge, enrollChallenge, submitChallenge, setAnalyticsConsent, sendAnalytics, deleteAccount, createDeletionChallenge; fromJson fields in api_models.dart and online_models.dart; analytics event shape in analytics_service.dart; snapshots from elevenward_core at caaabc4 (fixtures/flutter-1.2.0-snapshots.manifest.json). The deletion-confirm steps are the web deletion page, not the app.",
+  "steps": [
+    {
+      "name": "sign in with Google",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/auth/google",
+      "body": {
+        "idToken": "google-header0yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.${subject}-google"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": "google",
+            "usernameStatus": {
+              "$type": "string"
+            },
+            "leaderboardSharingEnabled": {
+              "$type": "boolean"
+            }
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{32,200}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "googleToken": "accessToken"
+      }
+    },
+    {
+      "name": "the Google account reads itself",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${googleToken}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "provider": "google"
+          }
+        }
+      }
+    },
+    {
+      "name": "the Google account deletes itself in the app",
+      "as": "flutter-1.2.0",
+      "method": "DELETE",
+      "path": "/account",
+      "auth": "${googleToken}",
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "the deleted Google account's token is dead",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${googleToken}",
+      "expect": {
+        "status": 401,
+        "body": {
+          "error": {
+            "$type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "sign in with Apple (player A)",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": {
+              "$type": "string"
+            },
+            "usernameStatus": {
+              "$type": "string"
+            },
+            "leaderboardSharingEnabled": {
+              "$type": "boolean"
+            }
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{32,200}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "token": "accessToken"
+      }
+    },
+    {
+      "name": "choose a public username",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/account/username",
+      "auth": "${token}",
+      "body": {
+        "username": "A${run}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": {
+              "$type": "string"
+            },
+            "usernameStatus": "active",
+            "leaderboardSharingEnabled": {
+              "$type": "boolean"
+            },
+            "publicUsername": "A${run}",
+            "usernameCanChangeAt": {
+              "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a reserved username is refused with a reason code",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/account/username",
+      "auth": "${token}",
+      "body": {
+        "username": "Elevenward"
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "error": "username_reserved"
+        }
+      }
+    },
+    {
+      "name": "turn leaderboard sharing on",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/account/leaderboard-sharing",
+      "auth": "${token}",
+      "body": {
+        "enabled": true
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": {
+              "$type": "string"
+            },
+            "usernameStatus": {
+              "$type": "string"
+            },
+            "leaderboardSharingEnabled": true
+          }
+        }
+      }
+    },
+    {
+      "name": "upload a career with leaderboard publishing on",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/career-slots/0/sync",
+      "auth": "${token}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:sync1}",
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-a@3"
+        },
+        "publishLeaderboard": true
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "slotIndex": 0,
+            "revision": {
+              "$type": "integer"
+            },
+            "checksum": {
+              "$type": "string"
+            }
+          }
+        }
+      },
+      "capture": {
+        "rev1": "slot.revision",
+        "checksum1": "slot.checksum"
+      }
+    },
+    {
+      "name": "submit the career to the board (ElevenwardApi.submitLeaderboard body)",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/leaderboards/submissions",
+      "auth": "${token}",
+      "body": {
+        "careerId": "6f1c2a4e-3b5d-4c7e-9a1b-2c3d4e5f6a7b",
+        "position": "striker",
+        "difficulty": "balanced",
+        "rulesVersion": "2026.5",
+        "aggregateMetrics": {
+          "seasons": 1,
+          "matches": 3,
+          "legacyScore": 0,
+          "goals": 0,
+          "assists": 0,
+          "trophies": 0
+        },
+        "validationEvidence": {
+          "seed": 193951449,
+          "finalRevision": 3,
+          "snapshotChecksum": "${checksum1}",
+          "boostIdsUsed": [],
+          "developmentProgress": {
+            "finishing": 0.9500000000000001
+          }
+        }
+      },
+      "expect": {
+        "status": 202,
+        "body": {
+          "accepted": true
+        }
+      }
+    },
+    {
+      "name": "read the board with my career (leaderboardPage)",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/leaderboards?position=striker&difficulty=balanced&rulesVersion=2026.5&limit=25&careerId=6f1c2a4e-3b5d-4c7e-9a1b-2c3d4e5f6a7b",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "totalEntries": {
+            "$type": "integer"
+          },
+          "entries": {
+            "$type": "array",
+            "$each": {
+              "rank": {
+                "$type": "integer"
+              },
+              "alias": {
+                "$type": "string"
+              },
+              "legacyScore": {
+                "$type": "number"
+              },
+              "isCurrentUser": {
+                "$type": "boolean"
+              },
+              "reportable": {
+                "$type": "boolean"
+              }
+            }
+          },
+          "nearbyEntries": {
+            "$type": "array"
+          },
+          "myEntry": {
+            "rank": {
+              "$type": "integer"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "legacyScore": {
+              "$type": "number"
+            },
+            "isCurrentUser": true,
+            "reportable": {
+              "$type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "read the board without a career (leaderboard)",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/leaderboards?position=striker&difficulty=balanced&rulesVersion=2026.5&limit=25",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "entries": {
+            "$type": "array",
+            "$each": {
+              "rank": {
+                "$type": "integer"
+              },
+              "alias": {
+                "$type": "string"
+              },
+              "legacyScore": {
+                "$type": "number"
+              },
+              "isCurrentUser": {
+                "$type": "boolean"
+              },
+              "reportable": {
+                "$type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "an older snapshot at a stale base opens a conflict",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/career-slots/0/sync",
+      "auth": "${token}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:sync2}",
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-a@0"
+        },
+        "publishLeaderboard": true
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "conflict": {
+            "conflictId": {
+              "$match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "slotIndex": 0,
+            "remoteRevision": "${rev1}"
+          }
+        }
+      },
+      "capture": {
+        "conflictId": "conflict.conflictId"
+      }
+    },
+    {
+      "name": "resolve it by keeping the cloud copy",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/career-slots/0/conflicts/${conflictId}/resolve",
+      "auth": "${token}",
+      "body": {
+        "choice": "remote",
+        "publishLeaderboard": true,
+        "expectedRemoteRevision": "${rev1}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "slotIndex": 0,
+            "revision": "${rev1}",
+            "snapshot": {
+              "revision": 3
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "the resolved conflict is gone",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/career-slots/0/conflicts/${conflictId}/resolve",
+      "auth": "${token}",
+      "body": {
+        "choice": "remote",
+        "publishLeaderboard": true,
+        "expectedRemoteRevision": "${rev1}"
+      },
+      "expect": {
+        "status": 404,
+        "body": {
+          "error": {
+            "$type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "deleting a slot at a stale base is a conflict (deleteCareerSlot)",
+      "as": "flutter-1.2.0",
+      "method": "DELETE",
+      "path": "/career-slots/0?baseRevision=0",
+      "auth": "${token}",
+      "expect": {
+        "status": 409,
+        "body": {
+          "conflict": {
+            "conflictId": {
+              "$match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "slotIndex": 0,
+            "remoteRevision": "${rev1}",
+            "localSnapshot": null
+          }
+        }
+      },
+      "capture": {
+        "deleteConflictId": "conflict.conflictId"
+      }
+    },
+    {
+      "name": "while that conflict is open, a delete at the current base is refused with the same conflict",
+      "as": "flutter-1.2.0",
+      "method": "DELETE",
+      "path": "/career-slots/0?baseRevision=${rev1}",
+      "auth": "${token}",
+      "expect": {
+        "status": 409,
+        "body": {
+          "conflict": {
+            "conflictId": "${deleteConflictId}"
+          }
+        }
+      }
+    },
+    {
+      "name": "resolve the deletion conflict by keeping the cloud copy",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/career-slots/0/conflicts/${deleteConflictId}/resolve",
+      "auth": "${token}",
+      "body": {
+        "choice": "remote",
+        "publishLeaderboard": true,
+        "expectedRemoteRevision": "${rev1}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "slotIndex": 0,
+            "revision": "${rev1}"
+          }
+        }
+      }
+    },
+    {
+      "name": "deleting at the current base empties the slot",
+      "as": "flutter-1.2.0",
+      "method": "DELETE",
+      "path": "/career-slots/0?baseRevision=${rev1}",
+      "auth": "${token}",
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "the slot list is empty again",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/career-slots",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "slots": {
+            "$length": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "no archived careers yet",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/career-archives",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "archives": {
+            "$length": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "a career that has not retired cannot be archived",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/career-archives",
+      "auth": "${token}",
+      "body": {
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-b@3"
+        }
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "error": "invalid_retired_career"
+        }
+      }
+    },
+    {
+      "name": "deleting an archive that does not exist is harmless",
+      "as": "flutter-1.2.0",
+      "method": "DELETE",
+      "path": "/career-archives/0b9e8d7c-6a5f-4e3d-8c2b-1a0f9e8d7c6b",
+      "auth": "${token}",
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "sign in with Apple (player B)",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}-b",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": {
+              "$type": "string"
+            },
+            "usernameStatus": {
+              "$type": "string"
+            },
+            "leaderboardSharingEnabled": {
+              "$type": "boolean"
+            }
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{32,200}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "tokenB": "accessToken"
+      }
+    },
+    {
+      "name": "A turns friend comparison sharing on",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/account/friend-comparison-sharing",
+      "auth": "${token}",
+      "body": {
+        "enabled": true
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "enabled": true
+        }
+      }
+    },
+    {
+      "name": "A creates an invite code",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/friends/invite-code",
+      "auth": "${token}",
+      "body": {},
+      "expect": {
+        "status": 200,
+        "body": {
+          "inviteCode": {
+            "$match": "^[A-Z2-9]{8}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "inviteCode": "inviteCode"
+      }
+    },
+    {
+      "name": "B sends a friend request with it",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/friends/requests",
+      "auth": "${tokenB}",
+      "body": {
+        "inviteCode": "${inviteCode}"
+      },
+      "expect": {
+        "status": {
+          "$in": [
+            200,
+            201
+          ]
+        },
+        "body": {
+          "requestId": {
+            "$match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "capture": {
+        "requestId": "requestId"
+      }
+    },
+    {
+      "name": "A sees the incoming request (FriendsState)",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/friends",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "comparisonSharingEnabled": true,
+          "friends": {
+            "$length": 0
+          },
+          "incomingRequests": {
+            "$length": 1,
+            "$each": {
+              "requestId": "${requestId}",
+              "profileId": {
+                "$match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "alias": {
+                "$type": "string"
+              }
+            }
+          },
+          "outgoingRequests": {
+            "$type": "array"
+          },
+          "blocked": {
+            "$type": "array"
+          }
+        }
+      },
+      "capture": {
+        "profileB": "incomingRequests.0.profileId"
+      }
+    },
+    {
+      "name": "B sees the outgoing request",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/friends",
+      "auth": "${tokenB}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "outgoingRequests": {
+            "$length": 1,
+            "$each": {
+              "requestId": {
+                "$match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "profileId": {
+                "$match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "alias": {
+                "$type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "A accepts",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/friends/requests/${requestId}/respond",
+      "auth": "${token}",
+      "body": {
+        "accept": true
+      },
+      "expect": {
+        "status": 200
+      }
+    },
+    {
+      "name": "B lists A as a friend (FriendProfile)",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/friends",
+      "auth": "${tokenB}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "friends": {
+            "$length": 1,
+            "$each": {
+              "profileId": {
+                "$match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "alias": {
+                "$type": "string"
+              },
+              "comparisonAvailable": {
+                "$type": "boolean"
+              },
+              "careers": {
+                "$type": "array"
+              }
+            }
+          }
+        }
+      },
+      "capture": {
+        "profileA": "friends.0.profileId"
+      }
+    },
+    {
+      "name": "B reports A's username (reportLeaderboardUsername)",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/leaderboard-reports",
+      "auth": "${tokenB}",
+      "body": {
+        "profileId": "${profileA}",
+        "reason": "offensive_username"
+      },
+      "expect": {
+        "status": 202,
+        "body": {
+          "received": true
+        }
+      }
+    },
+    {
+      "name": "reporting yourself is refused",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/leaderboard-reports",
+      "auth": "${token}",
+      "body": {
+        "profileId": "${profileA}",
+        "reason": "other"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "cannot_report_self"
+        }
+      }
+    },
+    {
+      "name": "A blocks B",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/friends/${profileB}/block",
+      "auth": "${token}",
+      "body": {},
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "A's blocked list names B and the friendship is gone",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/friends",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "friends": {
+            "$length": 0
+          },
+          "blocked": {
+            "$contains": {
+              "profileId": "${profileB}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "A unblocks B",
+      "as": "flutter-1.2.0",
+      "method": "DELETE",
+      "path": "/friends/${profileB}/block",
+      "auth": "${token}",
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "removing a friend who is no longer one is harmless",
+      "as": "flutter-1.2.0",
+      "method": "DELETE",
+      "path": "/friends/${profileB}",
+      "auth": "${token}",
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "the current weekly challenge (ChallengeState)",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/challenges/current",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "challenge": {
+            "id": {
+              "$type": "string"
+            },
+            "startsAt": {
+              "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+            },
+            "endsAt": {
+              "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+            },
+            "rulesVersion": {
+              "$type": "string"
+            },
+            "contentVersion": {
+              "$type": "string"
+            },
+            "matchCount": 8,
+            "configuration": {
+              "$type": "object"
+            }
+          },
+          "entries": {
+            "$type": "array"
+          }
+        }
+      },
+      "capture": {
+        "challengeId": "challenge.id"
+      }
+    },
+    {
+      "name": "enrol (ChallengeAttempt)",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/challenges/${challengeId}/enroll",
+      "auth": "${token}",
+      "body": {},
+      "expect": {
+        "status": {
+          "$in": [
+            200,
+            201
+          ]
+        },
+        "body": {
+          "attempt": {
+            "attemptId": {
+              "$match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "seed": {
+              "$type": "integer"
+            },
+            "careerId": {
+              "$type": "string"
+            },
+            "status": "enrolled",
+            "enrolledAt": {
+              "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+            }
+          }
+        }
+      },
+      "capture": {
+        "attemptId": "attempt.attemptId"
+      }
+    },
+    {
+      "name": "enrolling again returns the same attempt",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/challenges/${challengeId}/enroll",
+      "auth": "${token}",
+      "body": {},
+      "expect": {
+        "status": 200,
+        "body": {
+          "attempt": {
+            "attemptId": "${attemptId}"
+          }
+        }
+      }
+    },
+    {
+      "name": "submitting without the replay verifier fails closed with an error code (the suite runs no Dart engine)",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/challenges/${challengeId}/submit",
+      "auth": "${token}",
+      "body": {
+        "attemptId": "${attemptId}",
+        "actions": [
+          {
+            "focus": "finishing",
+            "intensity": "balanced",
+            "spotlightApproach": "safe"
+          },
+          {
+            "focus": "finishing",
+            "intensity": "balanced",
+            "spotlightApproach": "safe"
+          },
+          {
+            "focus": "finishing",
+            "intensity": "balanced",
+            "spotlightApproach": "safe"
+          },
+          {
+            "focus": "finishing",
+            "intensity": "balanced",
+            "spotlightApproach": "safe"
+          },
+          {
+            "focus": "finishing",
+            "intensity": "balanced",
+            "spotlightApproach": "safe"
+          },
+          {
+            "focus": "finishing",
+            "intensity": "balanced",
+            "spotlightApproach": "safe"
+          },
+          {
+            "focus": "finishing",
+            "intensity": "balanced",
+            "spotlightApproach": "safe"
+          },
+          {
+            "focus": "finishing",
+            "intensity": "balanced",
+            "spotlightApproach": "safe"
+          }
+        ]
+      },
+      "expect": {
+        "status": 503,
+        "body": {
+          "error": "challenge_verifier_unavailable"
+        }
+      }
+    },
+    {
+      "name": "a malformed submission is refused",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/challenges/${challengeId}/submit",
+      "auth": "${token}",
+      "body": {
+        "attemptId": "${attemptId}",
+        "actions": []
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": "invalid_challenge_submission"
+        }
+      }
+    },
+    {
+      "name": "events before consent are refused",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/analytics/events",
+      "auth": "${token}",
+      "body": {
+        "events": [
+          {
+            "eventId": "${uuid:event0}",
+            "eventName": "app_started",
+            "occurredAt": "${now}",
+            "properties": {}
+          }
+        ]
+      },
+      "expect": {
+        "status": 403,
+        "body": {
+          "error": {
+            "$type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "grant analytics consent",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/analytics/consent",
+      "auth": "${token}",
+      "body": {
+        "state": "granted",
+        "policyVersion": "2026-09"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "state": "granted",
+          "policyVersion": "2026-09"
+        }
+      }
+    },
+    {
+      "name": "send queued events (sendAnalytics)",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/analytics/events",
+      "auth": "${token}",
+      "body": {
+        "events": [
+          {
+            "eventId": "${uuid:event1}",
+            "eventName": "app_started",
+            "occurredAt": "${now}",
+            "properties": {}
+          },
+          {
+            "eventId": "${uuid:event2}",
+            "eventName": "career_started",
+            "occurredAt": "${now}",
+            "properties": {
+              "position": "striker",
+              "difficulty": "professional"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "status": 202,
+        "body": {
+          "accepted": 2
+        }
+      }
+    },
+    {
+      "name": "a resent batch is not double-counted",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/analytics/events",
+      "auth": "${token}",
+      "body": {
+        "events": [
+          {
+            "eventId": "${uuid:event1}",
+            "eventName": "app_started",
+            "occurredAt": "${now}",
+            "properties": {}
+          }
+        ]
+      },
+      "expect": {
+        "status": 202,
+        "body": {
+          "accepted": 0
+        }
+      }
+    },
+    {
+      "name": "withdraw consent",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/analytics/consent",
+      "auth": "${token}",
+      "body": {
+        "state": "denied",
+        "policyVersion": "2026-09"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "state": "denied"
+        }
+      }
+    },
+    {
+      "name": "events after withdrawal are refused",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/analytics/events",
+      "auth": "${token}",
+      "body": {
+        "events": [
+          {
+            "eventId": "${uuid:event3}",
+            "eventName": "app_started",
+            "occurredAt": "${now}",
+            "properties": {}
+          }
+        ]
+      },
+      "expect": {
+        "status": 403,
+        "body": {
+          "error": {
+            "$type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "B deletes their account in the app",
+      "as": "flutter-1.2.0",
+      "method": "DELETE",
+      "path": "/account",
+      "auth": "${tokenB}",
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "B's token is dead",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${tokenB}",
+      "expect": {
+        "status": 401
+      }
+    },
+    {
+      "name": "A asks for a web deletion code (createDeletionChallenge)",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/account/deletion-challenge",
+      "auth": "${token}",
+      "expect": {
+        "status": 201,
+        "body": {
+          "accountId": {
+            "$match": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "deletionCode": {
+            "$match": "^\\d{6}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "accountA": "accountId",
+        "deletionCode": "deletionCode"
+      }
+    },
+    {
+      "name": "the deletion page confirms with the code",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/account/deletion-confirm",
+      "body": {
+        "accountId": "${accountA}",
+        "deletionCode": "${deletionCode}"
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "the code cannot be used twice",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/account/deletion-confirm",
+      "body": {
+        "accountId": "${accountA}",
+        "deletionCode": "${deletionCode}"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "error": {
+            "$type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "A's token is dead after deletion",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token}",
+      "expect": {
+        "status": 401
+      }
+    }
+  ]
+}

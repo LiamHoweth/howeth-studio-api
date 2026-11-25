@@ -3,6 +3,7 @@ import { RANKED_RULES_VERSIONS } from "./elevenwardRules.js";
 import { ARCHIVE_REQUIRES_NEWER_CLIENT } from "./elevenwardClientGate.js";
 
 const iso = (value) => new Date(value).toISOString();
+const FEEDBACK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const archive = (row) => ({
   careerId: row.career_id,
   snapshot: row.snapshot,
@@ -39,6 +40,14 @@ const rankedBoard = `SELECT CASE WHEN a.public_username IS NOT NULL AND a.userna
  JOIN elevenward.career_slots c ON c.account_id=s.account_id AND c.career_id=s.career_id
  WHERE s.position=$1 AND s.difficulty=$2 AND s.rules_version=$3 AND s.accepted=true AND a.leaderboard_sharing_enabled=true
  AND s.rules_version=ANY($7::text[]) AND c.rules_version=ANY($7::text[])`;
+
+async function insertStaffAction(client, { actorHash, actorStaffId = null }, action, resourceId, metadata) {
+  await client.query(
+    `INSERT INTO elevenward.staff_actions (actor_hash, actor_staff_id, action, resource_type, resource_id, metadata)
+     VALUES ($1,$2,$3,'feedback_submission',$4,$5::jsonb)`,
+    [actorHash, actorStaffId, action, resourceId, JSON.stringify(metadata)],
+  );
+}
 
 export function createElevenwardFeaturesDatabase(requirePool) {
   async function transaction(work) {
@@ -86,7 +95,8 @@ export function createElevenwardFeaturesDatabase(requirePool) {
     },
     async createElevenwardFeedback(value) {
       const result = await requirePool().query(
-        `INSERT INTO feedback_submissions(id,category,message,contact_email,source,platform,app_version,product,support_code,diagnostics)
+        // The scoped view (migration 016): the elevenward_app role has no access to the shared table.
+        `INSERT INTO elevenward.feedback_inbox(id,category,message,contact_email,source,platform,app_version,product,support_code,diagnostics)
        VALUES($1,$2,$3,$4,'settings',$5,$6,'elevenward',$7,$8::jsonb) ON CONFLICT(id) DO NOTHING RETURNING support_code`,
         [
           value.submissionId,
@@ -104,12 +114,81 @@ export function createElevenwardFeaturesDatabase(requirePool) {
       if (result.rowCount)
         return { created: true, supportCode: result.rows[0].support_code };
       const existing = await requirePool().query(
-        "SELECT support_code FROM feedback_submissions WHERE id=$1 AND product='elevenward'",
+        "SELECT support_code FROM elevenward.feedback_inbox WHERE id=$1",
         [value.submissionId],
       );
       return existing.rowCount
         ? { created: false, supportCode: existing.rows[0].support_code }
         : { conflict: true };
+    },
+    // Staff triage of the Elevenward inbox (migration 018: the scoped role may change only status and
+    // updated_at through the view, and never sees or changes another product's rows).
+    async getElevenwardFeedbackInbox({ status = null, limit = 100 } = {}) {
+      const [summary, submissions] = await Promise.all([
+        requirePool().query(
+          `SELECT count(*)::int AS total, count(*) FILTER (WHERE status='new')::int AS unread
+           FROM elevenward.feedback_inbox`,
+        ),
+        requirePool().query(
+          `SELECT id, category, message, contact_email, source, platform, app_version,
+                  product, support_code, diagnostics, status, created_at, updated_at
+           FROM elevenward.feedback_inbox WHERE ($1::text IS NULL OR status=$1)
+           ORDER BY created_at DESC LIMIT $2`,
+          [status, Math.min(Math.max(Number(limit) || 100, 1), 100)],
+        ),
+      ]);
+      return { summary: summary.rows[0], submissions: submissions.rows };
+    },
+    // `audit` ({ actorHash, actorStaffId }) is written in the same transaction as the change, so a change is
+    // never stored without the row that names who made it.
+    async updateElevenwardFeedbackStatus(id, status, audit = null) {
+      if (typeof id !== "string" || !FEEDBACK_ID.test(id)) return null;
+      return transaction(async (client) => {
+        const before = await client.query(
+          "SELECT id, status FROM elevenward.feedback_inbox WHERE id=$1 FOR UPDATE",
+          [id],
+        );
+        if (!before.rowCount) return null;
+        const after = await client.query(
+          `UPDATE elevenward.feedback_inbox SET status=$2, updated_at=now()
+           WHERE id=$1 RETURNING id, status, updated_at`,
+          [id, status],
+        );
+        if (audit) {
+          await insertStaffAction(client, audit, "feedback_status_changed", String(after.rows[0].id), {
+            from: before.rows[0].status,
+            to: after.rows[0].status,
+          });
+        }
+        return { before: before.rows[0], after: after.rows[0] };
+      });
+    },
+    // A player's erasure request (migration 019): the contact email, message and diagnostics of one Elevenward
+    // ticket are blanked by a fixed-value database function; the ticket's category, status, support code and
+    // dates stay. Audited in the same transaction.
+    async eraseElevenwardFeedback(id, audit = null) {
+      if (typeof id !== "string" || !FEEDBACK_ID.test(id)) return null;
+      return transaction(async (client) => {
+        const result = await client.query(
+          "SELECT erased_id, had_contact_email, had_message, erased_at FROM elevenward.erase_feedback_submission($1::uuid)",
+          [id],
+        );
+        if (!result.rowCount) return null;
+        const row = result.rows[0];
+        const erased = {
+          id: row.erased_id,
+          hadContactEmail: row.had_contact_email,
+          hadMessage: row.had_message,
+          erasedAt: iso(row.erased_at),
+        };
+        if (audit) {
+          await insertStaffAction(client, audit, "feedback_erased", String(erased.id), {
+            contactEmail: erased.hadContactEmail,
+            message: erased.hadMessage,
+          });
+        }
+        return erased;
+      });
     },
     async getCareerArchives(accountId) {
       const result = await requirePool().query(

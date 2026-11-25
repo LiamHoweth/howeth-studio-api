@@ -42,6 +42,17 @@ try {
       client.release();
     }
   }
+  // Migrations 016 and 019: re-apply the scoped elevenward_app and studio_app grants after every run, so a
+  // table added by any later migration is covered even if default privileges did not apply. Never fails the
+  // deploy.
+  for (const [role, fn] of [["elevenward_app", "elevenward.apply_app_role_grants()"], ["studio_app", "public.apply_studio_role_grants()"]]) {
+    try {
+      const grants = await pool.query("SELECT to_regprocedure($1) IS NOT NULL AS present", [fn]);
+      if (grants.rows[0].present) await pool.query(`SELECT ${fn}`);
+    } catch (error) {
+      console.warn(`${role} grants not re-applied: ${error.message}`);
+    }
+  }
 } finally {
   await pool.end();
 }
