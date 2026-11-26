@@ -140,6 +140,10 @@ export function validateCareerFeatures(snapshot) {
       return false;
     const maxScore = played ? PLAYED_MATCH_MAX_GOALS + 1 : 20;
     const maxGoals = played ? PLAYED_MATCH_MAX_GOALS : 8;
+    // The played-week core stores a clamped rating. Simulated and imported
+    // journal entries without a played mode retain the earlier range.
+    const minRating = played ? 5 : 0;
+    const maxRating = played ? 9.8 : 10;
     if (
       !object(item) ||
       !text(item.id, 180) ||
@@ -155,8 +159,8 @@ export function validateCareerFeatures(snapshot) {
       !integer(item.assists, 0, maxGoals) ||
       typeof item.rating !== "number" ||
       !Number.isFinite(item.rating) ||
-      item.rating < 0 ||
-      item.rating > 10 ||
+      item.rating < minRating ||
+      item.rating > maxRating ||
       !text(item.headline, 2000) ||
       !text(item.report, 8000) ||
       (item.competitionId != null && !text(item.competitionId, 128)) ||

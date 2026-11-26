@@ -204,6 +204,39 @@ describe("rules 2026.6/2026.7 transport and scoring", () => {
     assert.equal(sync(benched), null);
   });
 
+  for (const rules of ["2026.6", "2026.7"]) {
+    it(`requires a 5.0–9.8 persisted played rating on rules ${rules}`, () => {
+      const stored = fixtures.find((row) => row.rulesVersion === rules && playedEntry(row.snapshot));
+      assert.ok(stored, `played fixture for ${rules}`);
+      for (const rating of [0, 4.9, 9.9, 10]) {
+        const snapshot = clone(stored.snapshot);
+        playedEntry(snapshot).rating = rating;
+        assert.equal(Boolean(sync(snapshot)), false, `${rules} played rating ${rating}`);
+      }
+      for (const rating of [5, 9.8]) {
+        const snapshot = clone(stored.snapshot);
+        playedEntry(snapshot).rating = rating;
+        assert.ok(sync(snapshot), `${rules} accepts played boundary rating ${rating}`);
+      }
+    });
+  }
+
+  it("retains 0–10 ratings for mode-absent snapshots and mixed modern journals", () => {
+    const mixed = clone(fixture("striker-poacher-professional@46").snapshot);
+    assert.ok(playedEntry(mixed));
+    const modeAbsent = mixed.matchJournal.find((entry) => !entry.metrics?.mode);
+    assert.ok(modeAbsent, "mixed fixture has a simulated week");
+    for (const rating of [0, 10]) {
+      modeAbsent.rating = rating;
+      assert.ok(sync(mixed), `simulated rating ${rating} in a mixed modern journal`);
+      for (const rules of ["2026.1", "2026.2", "2026.3", "2026.4", "2026.5"]) {
+        const earlier = simulatedSnapshot(rules);
+        earlier.matchJournal = [clone(modeAbsent)];
+        assert.ok(sync(earlier), `simulated rating ${rating} on ${rules}`);
+      }
+    }
+  });
+
   it("uses the reviewed played-match bounds for played weeks and keeps simulation bounds for simulated weeks", () => {
     const row = fixture("striker-poacher-professional@46");
     const big = row.snapshot.matchJournal.find((entry) => entry.metrics?.mode && entry.goals > 8);
