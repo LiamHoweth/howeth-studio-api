@@ -1050,11 +1050,18 @@ export function createElevenwardDatabase(connectionString = elevenwardDatabaseUr
       const client = await requirePool().connect();
       try {
         await client.query("BEGIN");
-        const consent = await client.query(
-          "SELECT state, policy_version FROM elevenward.analytics_consents WHERE account_id=$1",
+        // Account deletion locks the parent before cascading to consent and events.
+        const account = await client.query(
+          "SELECT id FROM elevenward.accounts WHERE id=$1 FOR KEY SHARE",
           [accountId]
         );
-        const row = consent.rows[0];
+        // Hold consent through commit so a withdrawal cannot commit before this batch.
+        const row = account.rowCount
+          ? (await client.query(
+            "SELECT state, policy_version FROM elevenward.analytics_consents WHERE account_id=$1 FOR SHARE",
+            [accountId]
+          )).rows[0]
+          : null;
         // A grant recorded under a policy version that is no longer listed does
         // not authorize events; the client must ask again under the current one.
         if (row?.state !== "granted" || (Array.isArray(policyVersions) && !policyVersions.includes(row.policy_version))) {

@@ -1,6 +1,7 @@
 // Readiness probe, monitor detail, multi-origin content manifests, analytics
 // consent policy versions and bounded alert history.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
 import http from "node:http";
 import { after, before, describe, it } from "node:test";
@@ -8,6 +9,8 @@ import { createApp } from "../src/app.js";
 import { ALERT_HISTORY_LIMIT, createAlertSink } from "../src/elevenwardAlerts.js";
 import { buildIdentity, createHealthProbe, createTrafficCounter } from "../src/elevenwardHealth.js";
 import { apiOrigins, localizeAssetUrl } from "../src/elevenwardOrigins.js";
+import { validateAnalytics } from "../src/elevenwardValidation.js";
+import { validateEvents } from "../src/validation.js";
 
 const MIGRATIONS = readdirSync(new URL("../migrations/", import.meta.url)).filter((name) => name.endsWith(".sql")).sort();
 const TOKEN = "t".repeat(43);
@@ -377,6 +380,124 @@ describe("Elevenward analytics consent policy versions", () => {
       });
       assert.equal(events.status, 202, events.text);
       assert.deepEqual(database.calls.events.at(-1).options, { policyVersions: ["2026-09", "2027-01"] });
+    } finally {
+      await stop(server);
+    }
+  });
+});
+
+describe("Elevenward funnel analytics capability", () => {
+  const policy = "2026-10";
+  const configured = {
+    ELEVENWARD_ANALYTICS_POLICY_VERSIONS: "2026-09,2026-10",
+    ELEVENWARD_ANALYTICS_FUNNEL_POLICY_VERSION: policy
+  };
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const unity = { ...auth, "x-elevenward-client": "unity; version=2.0.0; build=100; platform=ios" };
+  const path = "/v1/elevenward/analytics";
+  const event = (eventName, properties) => ({
+    eventId: randomUUID(), eventName, occurredAt: new Date().toISOString(), properties
+  });
+  const app = () => event("app_started", {});
+  const goal = () => event("first_goal_scored", { mode: "whole" });
+  const newEvents = () => [
+    goal(),
+    event("first_match_completed", { mode: "moments" }),
+    event("first_week_completed", {}),
+    event("session_observed", { cohort: "new_player", days_since_cohort: 0 }),
+    event("session_observed", { cohort: "existing_player", days_since_cohort: 30 }),
+    ...[1, 7, 30].map((day) => event("retention_observed", { cohort: "imported_player", day }))
+  ];
+  const submit = (port, events, headers = unity) =>
+    request(port, path + "/events", { method: "POST", headers, body: { events } });
+
+  it("accepts exactly the approved new shapes when enabled alongside the existing contract", () => {
+    const events = [app(), ...newEvents()];
+    assert.deepEqual(validateAnalytics({ events }, { includeFunnel: true }), events);
+    assert.equal(validateAnalytics({ events }), null);
+    assert.deepEqual(validateAnalytics({ events: [events[0]] }), [events[0]]);
+    assert.equal(validateEvents({ events: [goal()] }), null);
+  });
+
+  it("refuses missing and extra fields, invalid enums, legacy cohorts, and invalid days", () => {
+    const parse = (events) => validateAnalytics({ events }, { includeFunnel: true });
+    const invalid = [
+      { ...goal(), eventName: " first_goal_scored" },
+      { ...goal(), accountId: "unused" },
+      { ...goal(), properties: undefined },
+      event("first_goal_scored", { mode: "Whole" }),
+      event("first_goal_scored", { mode: "whole", playerName: "unused" }),
+      event("first_match_completed", { mode: "introduction" }),
+      event("first_week_completed", []),
+      event("first_week_completed", { week: 1 }),
+      ...["new_career", "existing_career", "arbitrary"].map((cohort) =>
+        event("session_observed", { cohort, days_since_cohort: 1 })),
+      ...[-1, 1.5, 31, "1"].map((days_since_cohort) =>
+        event("session_observed", { cohort: "new_player", days_since_cohort })),
+      ...[0, 2, 31, "7"].map((day) => event("retention_observed", { cohort: "imported_player", day })),
+      event("retention_observed", { day: 7 })
+    ];
+    for (const invalidEvent of invalid) assert.equal(parse([app(), invalidEvent]), null, invalidEvent.eventName);
+    assert.equal(validateAnalytics({ events: [goal()], accountId: "unused" }, { includeFunnel: true }), null);
+  });
+
+  it("keeps new events off unless a distinct, well-formed funnel policy is explicitly allowlisted", async () => {
+    for (const env of [
+      {},
+      { ELEVENWARD_ANALYTICS_FUNNEL_POLICY_VERSION: policy },
+      { ELEVENWARD_ANALYTICS_FUNNEL_POLICY_VERSION: "2026-09" },
+      { ELEVENWARD_ANALYTICS_POLICY_VERSIONS: "2026-08,2026-09", ELEVENWARD_ANALYTICS_FUNNEL_POLICY_VERSION: "2026-08" },
+      { ELEVENWARD_ANALYTICS_POLICY_VERSIONS: configured.ELEVENWARD_ANALYTICS_POLICY_VERSIONS },
+      { ELEVENWARD_ANALYTICS_POLICY_VERSIONS: "2026-09,true", ELEVENWARD_ANALYTICS_FUNNEL_POLICY_VERSION: "true" }
+    ]) {
+      const { server, port, database } = await start({ env });
+      try {
+        assert.equal((await submit(port, [goal()])).status, 400);
+        assert.equal(database.calls.events.length, 0);
+        assert.equal((await submit(port, [app()], auth)).status, 202);
+      } finally {
+        await stop(server);
+      }
+    }
+  });
+
+  it("requires an authenticated Unity 2.x or later client and consent under the exact reviewed policy", async () => {
+    const database = fakeDatabase({
+      async insertAnalyticsEvents(accountId, events, options) {
+        assert.equal(accountId, ACCOUNT.id);
+        this.calls.events.push({ events, options });
+        const chosen = this.calls.consent.at(-1);
+        const consent = chosen?.state === "granted" && options.policyVersions.includes(chosen.policyVersion);
+        return { consent, accepted: consent ? events.length : 0 };
+      }
+    });
+    const { server, port } = await start({ env: configured, database });
+    const choose = (state, policyVersion) => request(port, path + "/consent", {
+      method: "PUT", headers: unity, body: { state, policyVersion }
+    });
+    try {
+      assert.equal((await submit(port, [goal()], { "x-elevenward-client": unity["x-elevenward-client"] })).status, 401);
+      assert.equal((await submit(port, [goal()])).status, 403);
+      assert.equal((await choose("granted", "2026-09")).status, 200);
+      assert.equal((await submit(port, [app()], auth)).status, 202);
+      assert.deepEqual(database.calls.events.at(-1).options.policyVersions, ["2026-09", policy]);
+      assert.equal((await submit(port, [app(), goal()])).status, 403);
+      assert.equal((await choose("granted", policy)).status, 200);
+      const before = database.calls.events.length;
+      for (const headers of [auth,
+        { ...auth, "x-elevenward-client": "flutter; version=2.0.0" },
+        { ...auth, "x-elevenward-client": "unity; version=1.2.1" },
+        { ...auth, "x-elevenward-client": "unity; version=unknown" }]) {
+        assert.equal((await submit(port, [goal()], headers)).status, 400);
+      }
+      assert.equal(database.calls.events.length, before);
+      const events = [app(), ...newEvents()];
+      const accepted = await submit(port, events);
+      assert.equal(accepted.status, 202, accepted.text);
+      assert.deepEqual(accepted.body, { accepted: events.length });
+      assert.deepEqual(database.calls.events.at(-1), { events, options: { policyVersions: [policy] } });
+      assert.equal((await choose("denied", "legacy-version")).status, 200);
+      assert.equal((await submit(port, [goal()])).status, 403);
     } finally {
       await stop(server);
     }

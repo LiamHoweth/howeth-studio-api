@@ -44,6 +44,22 @@ const ANALYTICS_EVENTS = {
   entitlement_restored: ["product"],
   client_error: ["area", "category", "code"]
 };
+const FUNNEL_MODES = new Set(["exhibition", "whole", "moments", "introduction", "daily", "practice", "franchise"]);
+const FUNNEL_COHORTS = new Set(["new_player", "imported_player", "existing_player"]);
+const RETURN_DAYS = new Set([1, 7, 30]);
+const FUNNEL_ANALYTICS_FIELDS = {
+  first_goal_scored: { mode: (value) => FUNNEL_MODES.has(value) },
+  first_match_completed: { mode: (value) => value !== "introduction" && FUNNEL_MODES.has(value) },
+  first_week_completed: {},
+  session_observed: {
+    cohort: (value) => FUNNEL_COHORTS.has(value),
+    days_since_cohort: (value) => int(value, 0, 30) !== null
+  },
+  retention_observed: {
+    cohort: (value) => FUNNEL_COHORTS.has(value),
+    day: (value) => RETURN_DAYS.has(value)
+  }
+};
 
 function object(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -315,7 +331,18 @@ export function validateConsent(body) {
   return ["granted", "denied"].includes(state) && policyVersion ? { state, policyVersion } : null;
 }
 
-export function validateAnalytics(body) {
+export function isFunnelAnalyticsEvent(name) {
+  return Object.hasOwn(FUNNEL_ANALYTICS_FIELDS, name);
+}
+
+function validateFunnelProperties(source, eventName) {
+  if (!object(source)) return null;
+  const fields = Object.entries(FUNNEL_ANALYTICS_FIELDS[eventName]);
+  if (Object.keys(source).length !== fields.length) return null;
+  return fields.every(([key, valid]) => Object.hasOwn(source, key) && valid(source[key])) ? source : null;
+}
+
+export function validateAnalytics(body, { includeFunnel = false } = {}) {
   if (!object(body) || !Array.isArray(body.events) || body.events.length < 1 || body.events.length > 50) return null;
   const events = [];
   for (const raw of body.events) {
@@ -323,7 +350,16 @@ export function validateAnalytics(body) {
     const eventId = uuid(raw.eventId);
     const eventName = cleanText(raw.eventName, 1, 48);
     const occurredAt = iso(raw.occurredAt, { futureMinutes: 10, pastDays: 90 });
-    if (!eventId || !eventName || !occurredAt || !Object.hasOwn(ANALYTICS_EVENTS, eventName)) return null;
+    if (!eventId || !eventName || !occurredAt) return null;
+    if (isFunnelAnalyticsEvent(eventName)) {
+      if (!includeFunnel || raw.eventName !== eventName || Object.keys(body).length !== 1 ||
+          Object.keys(raw).length !== 4 || !Object.hasOwn(raw, "properties")) return null;
+      const properties = validateFunnelProperties(raw.properties, eventName);
+      if (!properties) return null;
+      events.push({ eventId, eventName, occurredAt, properties });
+      continue;
+    }
+    if (!Object.hasOwn(ANALYTICS_EVENTS, eventName)) return null;
     const allowed = ANALYTICS_EVENTS[eventName];
     const source = object(raw.properties) ? raw.properties : {};
     if (Object.keys(source).some((key) => !allowed.includes(key))) return null;

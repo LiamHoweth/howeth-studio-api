@@ -13,6 +13,7 @@ import { STAFF_ROLES, createStaffAuth } from "./elevenwardStaffAuth.js";
 import { staffSignInPage, staffSignInScript } from "./elevenwardStaffSignInPage.js";
 import {
   canonicalJson,
+  isFunnelAnalyticsEvent,
   leaderboardRejection,
   sha256,
   validateAnalytics,
@@ -36,6 +37,14 @@ export function analyticsPolicyVersions(env = process.env) {
     ? env.ELEVENWARD_ANALYTICS_POLICY_VERSIONS.split(",").map((value) => value.trim()).filter(Boolean)
     : [];
   return listed.length ? listed : [...DEFAULT_ANALYTICS_POLICY_VERSIONS];
+}
+
+function analyticsFunnelPolicyVersion(env, policyVersions) {
+  const value = env.ELEVENWARD_ANALYTICS_FUNNEL_POLICY_VERSION;
+  if (typeof value !== "string" || !/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(value) ||
+      DEFAULT_ANALYTICS_POLICY_VERSIONS.some((legacyVersion) => value <= legacyVersion) ||
+      !policyVersions.includes(value)) return null;
+  return value;
 }
 
 function hash(value) {
@@ -169,6 +178,7 @@ export function createElevenwardRouter({
   const router = express.Router();
   const origins = apiOrigins(env);
   const policyVersions = analyticsPolicyVersions(env);
+  const funnelPolicyVersion = analyticsFunnelPolicyVersion(env, policyVersions);
   const healthProbe = createHealthProbe({ database, env, contentStore, alerts, traffic, ...health });
   // Staff: per-person sessions (docs/ELEVENWARD_STAFF_IDENTITY.md); the shared Basic credential and
   // ADMIN_API_KEY only while break-glass is open.
@@ -826,9 +836,14 @@ export function createElevenwardRouter({
 
   router.post("/analytics/events", requireAccount, async (req, res, next) => {
     try {
-      const events = validateAnalytics(req.body);
+      const client = req.elevenwardClient;
+      const includeFunnel = funnelPolicyVersion !== null && client?.product === "unity" && (client.version?.[0] ?? 0) >= 2;
+      const events = validateAnalytics(req.body, { includeFunnel });
       if (!events) return res.status(400).json({ error: "Invalid analytics events" });
-      const result = await database.insertAnalyticsEvents(req.elevenwardAccount.id, events, { policyVersions });
+      const requiredPolicyVersions = events.some((event) => isFunnelAnalyticsEvent(event.eventName))
+        ? [funnelPolicyVersion]
+        : policyVersions;
+      const result = await database.insertAnalyticsEvents(req.elevenwardAccount.id, events, { policyVersions: requiredPolicyVersions });
       return result.consent
         ? res.status(202).json({ accepted: result.accepted })
         : res.status(403).json({ error: "Analytics consent not granted" });
