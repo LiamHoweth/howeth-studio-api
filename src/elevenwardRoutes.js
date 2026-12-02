@@ -107,7 +107,8 @@ export function createElevenwardRouter({
   providerAuth,
   contentStore = createContentStore(env),
   contentSigner = createContentSigner(env),
-  replayChallenge
+  replayChallenge,
+  pvp
 }) {
   const router = express.Router();
 
@@ -144,18 +145,23 @@ export function createElevenwardRouter({
     return res.status(401).json({ error: "Unauthorized" });
   }
 
-  async function auditStaff(req, action, resourceId, metadata = {}) {
+  async function auditStaff(req, action, resourceId, metadata = {}, resourceType = "content_release") {
     if (!database.recordStaffAction) return;
     await database.recordStaffAction({
       actorHash: req.elevenwardStaffActorHash,
       action,
-      resourceType: "content_release",
+      resourceType,
       resourceId,
       metadata
     });
   }
 
   installElevenwardFeatureRoutes(router, { database, requireAccount, requireStaff, ...(replayChallenge ? { replayChallenge } : {}) });
+  if (pvp) {
+    pvp.mountAccount(router, requireAccount);
+    pvp.mountStaff(router, requireStaff, (req, action, resourceId, metadata) =>
+      auditStaff(req, action, resourceId, metadata, "pvp"));
+  }
 
   async function signIn(provider, req, res, next) {
     try {

@@ -151,3 +151,31 @@ disposable database. Tests use a connection-local temporary events table; CI
 provides PostgreSQL 17. Never run fixture scripts against production. Current
 production players will supply new metrics only after an updated app is released
 and they opt into analytics. App Store analytics remain a separate source.
+
+## Elevenward real-time PvP
+
+Migration `011_elevenward_pvp.sql` adds matchmaking profiles and invitations,
+season definitions, match results, retention, and moderation in the Elevenward
+schema. The existing shared API issues regional Ed25519 tickets, verifies relay
+reports, and applies eligible ratings transactionally. A separate [WebSocket
+relay](realtime/README.md) owns pairing and protocol 1 traffic. See the
+[HTTP contract](docs/ELEVENWARD_PVP_API.md).
+
+The service defaults to `off`. Production requires a coordinated active season
+with the Unity rules hash, a regional relay, and the signing, service and resume
+credentials in Railway. The local test fixture creates its own season and keys.
+
+```bash
+npm ci
+npm --prefix realtime ci
+npm test
+npm audit --audit-level=high
+npm --prefix realtime audit --audit-level=high
+```
+
+To include the SQL and API/relay integration tests, first apply migrations to an
+empty disposable loopback database named `elevenward_pvp_local_test`. Pass its
+URL in `TASK_TEST_DATABASE_URL` and run
+`node --test --test-concurrency=1 test/elevenwardPvp*.test.js`.
+CI applies the migration in the API's Linux Docker image, runs the transaction
+tests there, and exercises a real API and relay against disposable PostgreSQL.

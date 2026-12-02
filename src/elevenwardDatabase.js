@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { createElevenwardFeaturesDatabase } from "./elevenwardFeaturesDatabase.js";
+import { createElevenwardPvpDatabase } from "./elevenwardPvpDatabase.js";
 import { leaderboardSubmissionFromSync, sha256 } from "./elevenwardValidation.js";
 
 const { Pool } = pg;
@@ -82,6 +83,7 @@ export function createElevenwardDatabase(connectionString = process.env.DATABASE
 
   return {
     configured: Boolean(pool),
+    pvp: createElevenwardPvpDatabase(requirePool),
     ...createElevenwardFeaturesDatabase(requirePool),
 
     async ping() {
