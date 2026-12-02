@@ -7,13 +7,21 @@ import { createNetemProxy, profiles } from './netem-proxy.mjs';
 import { createStubApi } from './stub-api.mjs';
 import { COMPAT, DEVICE, event, fixtureKeys, hello, input, listen, loadPair, openPeer, queueTicket, snapshot } from './fixture.mjs';
 
-const histogram = new Uint32Array(1_001); // Tenths of a millisecond, cap the overflow bucket at 100 ms.
+const latencyLimitMs = 2500;
+const millisecondsPerBucket = 0.1;
+const histogramSize = Math.round(latencyLimitMs / millisecondsPerBucket) + 1;
 
-function percentile(count, p) {
+function recordLatency(buckets, durationMs) {
+  const roundedUp = Math.ceil(durationMs / millisecondsPerBucket);
+  buckets[Math.min(buckets.length - 1, roundedUp)]++;
+}
+
+function percentile(buckets, count, p) {
+  if (!count) return null;
   let seen = 0;
-  for (let i = 0; i < histogram.length; i++) {
-    seen += histogram[i];
-    if (seen >= count * p) return i / 10;
+  for (let i = 0; i < buckets.length; i++) {
+    seen += buckets[i];
+    if (seen >= count * p) return Number((i * millisecondsPerBucket).toFixed(1));
   }
   return null;
 }
@@ -23,6 +31,30 @@ async function run(matchCount, durationSeconds, profileName) {
   const api = createStubApi({ maxMatches: matchCount, mode: 'friends' });
   const relay = createRelayServer({ api, publicKey, resumeSecret: randomBytes(32), allowLoopback: true,
     timings: { queueTickMs: 10 } });
+  const loopbackLatency = new Uint32Array(histogramSize);
+  const forwardingLatency = new Uint32Array(histogramSize);
+  const arrivedAt = new WeakMap();
+  let measuringSince = Infinity;
+  let forwardedByRelay = 0;
+  // Instrument only this synthetic service. Compare receipt by the relay's WS
+  // callback to the return of the same frame's WS enqueue, excluding socket I/O.
+  relay.sockets.on('connection', (socket) => {
+    socket.prependListener('message', (frame, binary) => {
+      if (!binary || frame[0] !== 0x20) return;
+      const received = performance.now();
+      if (received >= measuringSince) arrivedAt.set(frame, received);
+    });
+    const send = socket.send;
+    socket.send = function (data, ...args) {
+      const forwarded = send.call(this, data, ...args);
+      const received = Buffer.isBuffer(data) ? arrivedAt.get(data) : undefined;
+      if (received !== undefined) {
+        recordLatency(forwardingLatency, performance.now() - received);
+        forwardedByRelay++;
+      }
+      return forwarded;
+    };
+  });
   const port = await listen(relay.http);
   let proxy;
   const peers = new Set();
@@ -53,9 +85,9 @@ async function run(matchCount, durationSeconds, profileName) {
         open(), open((frame) => {
           if (frame[0] !== 0x20) return;
           const started = pending[frame.readUInt16LE(2) % pending.length];
-          if (!started) return;
+          if (started < measuringSince) return;
           forwarded++;
-          histogram[Math.min(histogram.length - 1, Math.ceil((performance.now() - started) * 10))]++;
+          recordLatency(loopbackLatency, performance.now() - started);
         }),
         queueTicket(privateKey, { mode: 'friendly', inv: invite, compat: COMPAT }),
         queueTicket(privateKey, { mode: 'friendly', inv: invite, compat: COMPAT }),
@@ -76,9 +108,10 @@ async function run(matchCount, durationSeconds, profileName) {
           if (pair.nextSnapshot < now) pair.nextSnapshot = now + 50;
           const frame = snapshot({ sequence: seq, simMs: Math.trunc(now - pair.joinedAt), keyframe: seq % 20 === 1,
             actors: seq % 20 === 1 ? 22 : 12, actorParamBytes: 12 });
-          pair.pending[seq % pair.pending.length] = performance.now();
+          const sentAt = performance.now();
+          pair.pending[seq % pair.pending.length] = sentAt;
           pair.host.send(frame);
-          sent++;
+          if (sentAt >= measuringSince) sent++;
         }
         if (now >= pair.nextInput && pair.guest.socket.readyState === 1) {
           pair.nextInput += 1000 / 30;
@@ -101,23 +134,22 @@ async function run(matchCount, durationSeconds, profileName) {
       process.stdout.write(`Loaded ${pairs.length} matches\n`);
       const warmup = Math.min(30, Math.ceil(durationSeconds / 10));
       await wait(warmup * 1_000);
-      histogram.fill(0);
-      sent = 0;
-      forwarded = 0;
       global.gc?.();
       const memory = [process.memoryUsage()];
-      const start = performance.now();
+      loopDelay.reset();
+      measuringSince = performance.now();
       for (let remaining = durationSeconds; remaining > 0;) {
         const seconds = Math.min(60, remaining);
         await wait(seconds * 1_000);
         global.gc?.();
         memory.push(process.memoryUsage());
         remaining -= seconds;
-        process.stdout.write(`Matched ${pairs.length} pairs for ${Math.round((performance.now() - start) / 1000)} s\n`);
+        process.stdout.write(`Matched ${pairs.length} pairs for ${Math.round((performance.now() - measuringSince) / 1000)} s\n`);
       }
       process.stdout.write(`${JSON.stringify({ concurrentMatches: pairs.length, durationSeconds, sentSnapshots: sent,
-        forwardedSnapshots: forwarded, loopbackP99Ms: forwarded ? percentile(forwarded, 0.99) : null,
-        loopbackP99CappedAtMs: 100, eventLoopP99Ms: loopDelay.percentile(99) / 1e6, unexpectedClosures,
+        forwardedSnapshots: forwarded, loopbackP99Ms: percentile(loopbackLatency, forwarded, 0.99),
+        relayForwardedSnapshotSamples: forwardedByRelay, relayForwardP99Ms: percentile(forwardingLatency, forwardedByRelay, 0.99),
+        latencyP99CappedAtMs: latencyLimitMs, eventLoopP99Ms: loopDelay.percentile(99) / 1e6, unexpectedClosures,
         rssBytes: memory.map((value) => value.rss), heapUsedBytes: memory.map((value) => value.heapUsed),
         gcBeforeSamples: typeof global.gc === 'function', relayStats: relay.stats() })}\n`);
     } finally {
@@ -134,7 +166,7 @@ async function run(matchCount, durationSeconds, profileName) {
     const reportDeadline = Date.now() + 10_000;
     while (api.reports.length < matchCount && Date.now() < reportDeadline) await wait(10);
     process.stdout.write(`${JSON.stringify({ ended: ended.length, relayReports: api.reports.length })}\n`);
-    if (unexpectedClosures || !forwarded || api.reports.length !== matchCount) process.exitCode = 1;
+    if (unexpectedClosures || !forwarded || !forwardedByRelay || api.reports.length !== matchCount) process.exitCode = 1;
   } finally {
     stopping = true;
     loopDelay.disable();
