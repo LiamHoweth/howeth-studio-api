@@ -17,6 +17,9 @@ async function runRetention() {
     console.error("Elevenward retention cleanup failed", error);
     await alerts.notify("retention_purge_failed", {});
   }
+  if (elevenwardDatabase.configured) {
+    await elevenwardDatabase.pvp.purgeExpiredData().catch(() => console.error("Elevenward PvP retention cleanup failed"));
+  }
 }
 
 async function runProviderRevocations() {
@@ -40,6 +43,23 @@ if (elevenwardDatabase.configured) {
   revocations.unref();
 }
 
-app.listen(port, "0.0.0.0", () => {
+if (elevenwardDatabase.configured) {
+  let reconciling = false;
+  async function reconcilePvp() {
+    if (reconciling) return;
+    reconciling = true;
+    try {
+      await elevenwardDatabase.pvp.reconcileStaleMatches();
+    } catch {
+      console.error("Elevenward PvP reconciliation failed");
+    } finally {
+      reconciling = false;
+    }
+  }
+  void reconcilePvp();
+  setInterval(reconcilePvp, 60_000).unref();
+}
+
+app.listen(port, "::", () => {
   console.info(`howethstudio-api listening on :${port}`);
 });

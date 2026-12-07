@@ -173,7 +173,8 @@ export function createElevenwardRouter({
   immediateRevocationMs = 3_000,
   traffic = createTrafficCounter(),
   health = {},
-  staffNow = () => Date.now()
+  staffNow = () => Date.now(),
+  pvp
 }) {
   const router = express.Router();
   const origins = apiOrigins(env);
@@ -318,6 +319,11 @@ export function createElevenwardRouter({
 
   installElevenwardFeatureRoutes(router, { database, requireAccount, requireStaff, ...(replayChallenge ? { replayChallenge } : {}) });
   installElevenwardFranchiseRoutes(router, { database, requireAccount });
+  if (pvp) {
+    pvp.mountAccount(router, requireAccount);
+    pvp.mountStaff(router, requireStaff, (req, action, resourceId, metadata) =>
+      auditStaff(req, action, resourceId, metadata, "pvp"));
+  }
 
   async function signIn(provider, req, res, next) {
     try {

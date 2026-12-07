@@ -1,5 +1,7 @@
 # Agent notes
 
+- PvP migration 011 is separate from Career and weekly replay. Queue tickets carry regional Ed25519 signatures and a two-minute lifetime. PostgreSQL fences active account seats and consumed tickets across relay instances. Keep resume epochs on every relay write and preserve transactional result/rating application. The API defaults to off, even with working credentials, until a reviewed season is active and the feature flag is set. Coordinate the rules hash and [protocol 1](realtime/PROTOCOL.md) with the Unity client before enabling it.
+
 - Elevenward career/social APIs live in `elevenwardFeaturesRoutes.js` and `elevenwardFeaturesDatabase.js`; the shared feedback inbox is filtered by `product`. Archives and private friend comparisons never implicitly publish to leaderboards. Comparison consent is bilateral and independent of public sharing.
 - Migration 010 adds archives, friendships, blocks, hashed expiring invites and weekly attempts with account-deletion cascades. Archives survive playable-slot deletion. Preserve the append-only migration sequence.
 - Weekly challenge verification executes the vendored pure Dart helper, pinned to rules `2026.5` and content `2026.4.0`. Docker builds its executable; `ELEVENWARD_REPLAY_EXECUTABLE` controls the fixed executable path. Never replace deterministic replay with accepting a client score. The source manifest verifies vendored files; restage source and manifest together when intentionally changing executable rules.

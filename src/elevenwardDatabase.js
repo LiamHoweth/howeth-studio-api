@@ -8,6 +8,7 @@ import { RANKED_RULES_VERSIONS, rankedCareerAllowed } from "./elevenwardRules.js
 import { rulesDowngradeRefusal, slotAccessRefusal } from "./elevenwardClientGate.js";
 import { accountIdCandidates } from "./elevenwardRevenueCat.js";
 import { RETENTION_PURGES } from "./elevenwardRetention.js";
+import { createElevenwardPvpDatabase } from "./elevenwardPvpDatabase.js";
 
 const { Pool } = pg;
 
@@ -217,6 +218,7 @@ export function createElevenwardDatabase(connectionString = elevenwardDatabaseUr
 
   return {
     configured: Boolean(pool),
+    pvp: createElevenwardPvpDatabase(requirePool),
     ...createElevenwardFeaturesDatabase(requirePool),
     ...createElevenwardFranchiseDatabase(requirePool),
     ...createElevenwardStaffDatabase(requirePool),

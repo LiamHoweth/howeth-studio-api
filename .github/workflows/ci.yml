@@ -34,9 +34,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            realtime/package-lock.json
       - run: npm ci
+      - run: npm --prefix realtime ci
       - run: npm test
       - run: npm audit --audit-level=high
+      - run: npm --prefix realtime audit --audit-level=high
 
   linux-runtime:
     needs: validate
@@ -63,8 +68,17 @@ jobs:
       ELEVENWARD_REPLAY_EXECUTABLE: /app/bin/challenge-replay
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            realtime/package-lock.json
       - name: Build production Linux API and pinned Dart replay
         run: docker build --tag elevenward-api-ci .
+      - name: Build production Linux WebSocket relay
+        run: docker build --tag elevenward-realtime-ci realtime
       - name: Verify source manifest and migrate disposable PostgreSQL
         run: |
           docker run --rm --network host elevenward-api-ci node scripts/verifyReplaySource.js
@@ -99,3 +113,13 @@ jobs:
         run: docker run --rm --network host -e TASK_TEST_DATABASE_URL -e ELEVENWARD_REPLAY_EXECUTABLE elevenward-api-ci node scripts/verifyWeeklyChallenge.js
       - name: Verify continued local progress and conflict races with actual engine
         run: docker run --rm --network host -e TASK_TEST_DATABASE_URL -e ELEVENWARD_REPLAY_EXECUTABLE elevenward-api-ci node scripts/verifyLatestConflict.js
+      - name: Verify PvP migration and transaction concurrency in the API image
+        run: >-
+          docker run --rm --network host -e TASK_TEST_DATABASE_URL
+          --volume "$PWD/test:/app/test:ro" elevenward-api-ci
+          node --test test/elevenwardPvp.postgres.test.js
+      - name: Verify authenticated API and relay against migrated PostgreSQL
+        run: |
+          npm ci
+          npm --prefix realtime ci
+          node --test test/elevenwardPvp.integration.test.js

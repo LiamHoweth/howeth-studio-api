@@ -8,6 +8,8 @@ import helmet from "helmet";
 import { adminDashboardCss, adminDashboardJs, renderAdminDashboard } from "./adminDashboard.js";
 import { createDatabase } from "./database.js";
 import { createElevenwardDatabase } from "./elevenwardDatabase.js";
+import { createElevenwardPvpRouters, pvpJsonError } from "./elevenwardPvpRoutes.js";
+import { maxReportBytes } from "./elevenwardPvpValidation.js";
 import { createElevenwardRouter } from "./elevenwardRoutes.js";
 import { createAlertSink } from "./elevenwardAlerts.js";
 import { createProviderRevocationWorker } from "./elevenwardDeletionWorker.js";
@@ -111,10 +113,13 @@ export function createApp({
   // Test seam: the staff sign-in clock (TOTP steps, lockouts).
   elevenwardStaffNow = () => Date.now(),
   // Test seam: the weekly-challenge replay verifier (default: the deployment-configured executable).
-  elevenwardReplayChallenge
+  elevenwardReplayChallenge,
+  elevenwardPvpDatabase = elevenwardDatabase.pvp,
+  elevenwardRelayFetch
 } = {}) {
   const app = express();
   app.locals.elevenward = { alerts: elevenwardAlerts, revocationWorker: elevenwardRevocationWorker };
+  const pvp = createElevenwardPvpRouters({ database: elevenwardPvpDatabase, env, relayFetch: elevenwardRelayFetch });
   const frontendOrigins = (env.FRONTEND_ORIGIN || "")
     .split(",")
     .map((origin) => origin.trim())
@@ -124,11 +129,20 @@ export function createApp({
   app.disable("x-powered-by");
   app.use(helmet());
   app.use(cors({ origin: frontendOrigins.length ? frontendOrigins : false }));
+  app.use([
+    "/v1/elevenward/pvp", "/v1/elevenward/admin/pvp", "/internal/elevenward/pvp"
+  ], express.json({ limit: maxReportBytes, inflate: false }), pvpJsonError);
   app.use("/api/v2/save-slots", express.json({ limit: "6mb" }));
   app.use("/v1/elevenward", express.json({ limit: "6mb" }));
   app.use(express.json({ limit: "64kb" }));
 
-  const apiLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 300, standardHeaders: "draft-8", legacyHeaders: false });
+  const apiLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 300,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    skip: (req) => /^\/v1\/elevenward\/pvp(?:\/|$)/i.test(req.baseUrl + req.path)
+  });
   const registrationLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 20, standardHeaders: "draft-8", legacyHeaders: false });
   const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false });
   const sensitiveLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: "draft-8", legacyHeaders: false });
@@ -140,6 +154,7 @@ export function createApp({
   app.use("/v1/elevenward/account/deletion-confirm", sensitiveLimiter);
   app.use("/v1/elevenward/staff/sessions", sensitiveLimiter);
   app.use("/v1/elevenward/leaderboard-reports", elevenwardReportLimiter);
+  app.use("/internal/elevenward/pvp", pvp.internal);
 
   const elevenwardRouter = createElevenwardRouter({
     database: elevenwardDatabase,
@@ -150,6 +165,7 @@ export function createApp({
     immediateRevocationMs: elevenwardImmediateRevocationMs,
     health: elevenwardHealth,
     staffNow: elevenwardStaffNow,
+    pvp,
     ...(elevenwardContentStore ? { contentStore: elevenwardContentStore } : {}),
     ...(elevenwardContentSigner ? { contentSigner: elevenwardContentSigner } : {}),
     ...(elevenwardReplayChallenge ? { replayChallenge: elevenwardReplayChallenge } : {})
