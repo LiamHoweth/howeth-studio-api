@@ -1,3 +1,4 @@
+import { PVP_RETENTION_PURGES } from "./elevenwardRetention.js";
 import { createHash, randomInt } from "node:crypto";
 import { INITIAL_PVP_RATING, pvpRankedTier, resetPvpRating, updatePvpRating } from "./pvpRating.js";
 
@@ -996,11 +997,7 @@ export function createElevenwardPvpDatabase(pool, { now = Date.now } = {}) {
     async purgeExpiredData() {
       const now = currentTime();
       await transaction(async (client) => {
-        await client.query("DELETE FROM elevenward.pvp_match_reports WHERE received_at<$1::timestamptz-interval '90 days'", [now]);
-        await client.query("DELETE FROM elevenward.pvp_leaves WHERE created_at<$1::timestamptz-interval '30 days'", [now]);
-        await client.query("DELETE FROM elevenward.pvp_invites WHERE expires_at<=$1", [now]);
-        await client.query("DELETE FROM elevenward.pvp_reports WHERE status<>'open' AND created_at<$1::timestamptz-interval '12 months'", [now]);
-        await client.query("DELETE FROM elevenward.pvp_used_tickets WHERE consumed_at<$1::timestamptz-interval '90 days'", [now]);
+        for (const entry of PVP_RETENTION_PURGES) await client.query(entry.pvpPurge, [now]);
       });
     },
   };

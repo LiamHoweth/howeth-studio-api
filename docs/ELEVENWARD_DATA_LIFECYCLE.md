@@ -128,7 +128,7 @@ Periods are documented engineering defaults pending owner and legal sign-off.
 `src/elevenwardRetention.js` is the source of truth; this table must match it
 (`test/elevenwardRetention.test.js`). The purge runs at server start and every
 24 hours, once across replicas (advisory lock), and records its last run and
-per-table counts in `maintenance_runs`.
+per-table counts in `maintenance_runs`. The PvP maintenance job applies its separate periods on the same schedule.
 
 | Table | Retention | Mechanism | Privacy-policy section |
 | --- | --- | --- | --- |
@@ -163,6 +163,18 @@ per-table counts in `maintenance_runs`.
 | `elevenward.webhook_receipts` | 13 months (event ID, type and checksum only) | scheduled purge | Purchases |
 | `elevenward.revenuecat_pending_events` | 13 months unless linked to an account sooner | scheduled purge | Purchases |
 | `elevenward.webhook_failures` | 90 days (failure category only) | scheduled purge | Purchases |
+| `elevenward.pvp_profiles` | until account deletion | match lifecycle / account deletion / retained history | Online play and moderation (pending publication) |
+| `elevenward.pvp_seasons` | indefinite for historical season rules | match lifecycle / account deletion / retained history | Online play and moderation (pending publication) |
+| `elevenward.pvp_ratings` | until account deletion | match lifecycle / account deletion / retained history | Online play and moderation (pending publication) |
+| `elevenward.pvp_matches` | history retained with deleted participants cleared | match lifecycle / account deletion / retained history | Online play and moderation (pending publication) |
+| `elevenward.pvp_active` | until the match ends or account deletion | match lifecycle / account deletion / retained history | Online play and moderation (pending publication) |
+| `elevenward.pvp_used_tickets` | 90 days after use | scheduled PvP purge | Online play and moderation (pending publication) |
+| `elevenward.pvp_match_reports` | 90 days after receipt; player reports also removed on account deletion | scheduled PvP purge | Online play and moderation (pending publication) |
+| `elevenward.pvp_rating_changes` | until account deletion | match lifecycle / account deletion / retained history | Online play and moderation (pending publication) |
+| `elevenward.pvp_invites` | until expiry or account deletion | scheduled PvP purge | Online play and moderation (pending publication) |
+| `elevenward.pvp_leaves` | 30 days or account deletion | scheduled PvP purge | Online play and moderation (pending publication) |
+| `elevenward.pvp_reports` | open until resolved; resolved purged when report age exceeds 12 months; removed on account deletion | scheduled PvP purge | Online play and moderation (pending publication) |
+| `elevenward.pvp_sanctions` | until account deletion | match lifecycle / account deletion / retained history | Online play and moderation (pending publication) |
 | `public.feedback_submissions` | 12 months (no account link; optional contact email) | shared purge | Contact / support (not yet stated in the Elevenward policy) |
 | `elevenward.feedback_expired` | 12 months (the Elevenward rows of public.feedback_submissions) | scheduled purge (view over the shared inbox) | Contact / support (not yet stated in the Elevenward policy) |
 

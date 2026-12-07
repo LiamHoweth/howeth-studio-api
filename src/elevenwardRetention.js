@@ -61,6 +61,25 @@ export const RETENTION_POLICY = Object.freeze([
   { id: "webhook_failures", table: "elevenward.webhook_failures", period: "90 days (failure category only)", policy: "Purchases",
     purge: "DELETE FROM elevenward.webhook_failures WHERE created_at < now() - interval '90 days'" },
 
+  // PvP uses its own injected clock in the relay maintenance path.
+  { id: "pvp_profiles", table: "elevenward.pvp_profiles", period: "until account deletion", policy: "Online play and moderation (pending publication)", purge: null },
+  { id: "pvp_seasons", table: "elevenward.pvp_seasons", period: "indefinite for historical season rules", policy: "Online play and moderation (pending publication)", purge: null },
+  { id: "pvp_ratings", table: "elevenward.pvp_ratings", period: "until account deletion", policy: "Online play and moderation (pending publication)", purge: null },
+  { id: "pvp_matches", table: "elevenward.pvp_matches", period: "history retained with deleted participants cleared", policy: "Online play and moderation (pending publication)", purge: null },
+  { id: "pvp_active", table: "elevenward.pvp_active", period: "until the match ends or account deletion", policy: "Online play and moderation (pending publication)", purge: null },
+  { id: "pvp_used_tickets", table: "elevenward.pvp_used_tickets", period: "90 days after use", policy: "Online play and moderation (pending publication)", purge: null,
+    pvpPurge: "DELETE FROM elevenward.pvp_used_tickets WHERE consumed_at<$1::timestamptz-interval '90 days'" },
+  { id: "pvp_match_reports", table: "elevenward.pvp_match_reports", period: "90 days after receipt; player reports also removed on account deletion", policy: "Online play and moderation (pending publication)", purge: null,
+    pvpPurge: "DELETE FROM elevenward.pvp_match_reports WHERE received_at<$1::timestamptz-interval '90 days'" },
+  { id: "pvp_rating_changes", table: "elevenward.pvp_rating_changes", period: "until account deletion", policy: "Online play and moderation (pending publication)", purge: null },
+  { id: "pvp_invites", table: "elevenward.pvp_invites", period: "until expiry or account deletion", policy: "Online play and moderation (pending publication)", purge: null,
+    pvpPurge: "DELETE FROM elevenward.pvp_invites WHERE expires_at<=$1" },
+  { id: "pvp_leaves", table: "elevenward.pvp_leaves", period: "30 days or account deletion", policy: "Online play and moderation (pending publication)", purge: null,
+    pvpPurge: "DELETE FROM elevenward.pvp_leaves WHERE created_at<$1::timestamptz-interval '30 days'" },
+  { id: "pvp_reports", table: "elevenward.pvp_reports", period: "open until resolved; resolved purged when report age exceeds 12 months; removed on account deletion", policy: "Online play and moderation (pending publication)", purge: null,
+    pvpPurge: "DELETE FROM elevenward.pvp_reports WHERE status<>'open' AND created_at<$1::timestamptz-interval '12 months'" },
+  { id: "pvp_sanctions", table: "elevenward.pvp_sanctions", period: "until account deletion", policy: "Online play and moderation (pending publication)", purge: null },
+
   // Shared studio inbox: purged by database.purgeExpiredData() (every product while it runs as the owner; only
   // other products' rows as studio_app, migration 019), and its Elevenward rows by this job through
   // elevenward.feedback_expired. A player's erasure request blanks one ticket earlier (POST
@@ -72,3 +91,5 @@ export const RETENTION_POLICY = Object.freeze([
 ]);
 
 export const RETENTION_PURGES = RETENTION_POLICY.filter((entry) => entry.purge);
+
+export const PVP_RETENTION_PURGES = RETENTION_POLICY.filter((entry) => entry.pvpPurge);
