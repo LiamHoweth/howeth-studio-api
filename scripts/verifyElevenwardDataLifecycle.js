@@ -61,12 +61,18 @@ try {
   assert.deepEqual(tables.rows.map((row) => row.name).filter((name) => !covered.has(name)), []);
   check(`retention policy covers all ${tables.rowCount} live elevenward tables`);
   const fks = await pool.query(
-    `SELECT conrelid::regclass::text AS source, confdeltype FROM pg_constraint
+    `SELECT conrelid::regclass::text AS source, conname AS name, confdeltype FROM pg_constraint
      WHERE contype='f' AND confrelid='elevenward.accounts'::regclass`
   );
   assert.ok(fks.rowCount >= 18);
-  assert.deepEqual(fks.rows.filter((row) => row.confdeltype !== "c"), []);
-  check(`all ${fks.rowCount} foreign keys to elevenward.accounts cascade on delete`);
+  const sharedMatchKeys = fks.rows.filter((row) => row.source === "elevenward.pvp_matches");
+  assert.deepEqual(sharedMatchKeys.map((row) => row.name).sort(), [
+    "pvp_matches_away_account_id_fkey", "pvp_matches_home_account_id_fkey"
+  ]);
+  assert.ok(sharedMatchKeys.every((row) => row.confdeltype === "n"));
+  const accountOwnedKeys = fks.rows.filter((row) => row.source !== "elevenward.pvp_matches");
+  assert.deepEqual(accountOwnedKeys.filter((row) => row.confdeltype !== "c"), []);
+  check(`${accountOwnedKeys.length} account-owned foreign keys cascade and both shared match seats clear on deletion`);
 
   // --- Webhooks ------------------------------------------------------------------
   const a = await account("webhook-a");

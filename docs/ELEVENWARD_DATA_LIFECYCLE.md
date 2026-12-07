@@ -71,6 +71,8 @@ always complete when the account exists:
    (sessions, identities, slots, conflicts, idempotency keys, leaderboard entries,
    archives, friendships, blocks, invites, challenge attempts, username reports,
    entitlements, consent and analytics) is removed by `ON DELETE CASCADE`.
+   Shared PvP match rows clear the deleted account's seat. The remaining
+   participant can still see the result with a generic opponent label.
 2. After commit the route gives the jobs a bounded attempt
    (`elevenwardImmediateRevocationMs`, default 3 s) and returns 204 regardless.
 3. The server retries pending jobs every 15 minutes with exponential backoff
