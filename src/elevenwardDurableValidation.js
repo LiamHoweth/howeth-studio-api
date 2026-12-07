@@ -236,6 +236,8 @@ export function validateCareerFeatures(snapshot) {
     !/^\d{1,2}$/.test(flags["career.promotions"])
   )
     return false;
+  const shirtNumber = flags["career.shirt_number.v1"];
+  if (shirtNumber != null && (!integer(Number(shirtNumber), 1, 99) || String(Number(shirtNumber)) !== shirtNumber)) return false;
   const goal = snapshot.careerGoal;
   if (
     goal != null &&

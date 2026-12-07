@@ -298,6 +298,22 @@ describe("played-match rules transport and scoring", () => {
     playedEntry(active).rating = 9.9;
     assert.equal(sync(active), null);
   });
+
+  it("carries an optional canonical shirt number across both client rules families", () => {
+    for (const rules of ["2026.5", "2026.8"]) {
+      const snapshot = simulatedSnapshot(rules);
+      const key = "career.shirt_number.v1";
+      assert.ok(sync(snapshot), "automatic is represented by the missing flag");
+      for (const number of ["1", "9", "10", "99"]) {
+        snapshot.storyFlags[key] = number;
+        assert.equal(sync(snapshot)?.snapshot.storyFlags[key], number);
+      }
+      for (const invalid of ["0", "00", "09", "100", " 9", "9 ", "9\n", 9]) {
+        snapshot.storyFlags[key] = invalid;
+        assert.equal(sync(snapshot), null);
+      }
+    }
+  });
 });
 
 describe("rules allowlist", () => {
