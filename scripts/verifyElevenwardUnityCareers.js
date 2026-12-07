@@ -42,6 +42,8 @@ const idForms = gunzipSync(readFileSync(new URL("../test/fixtures/unity-career-i
   });
 const legacy = { supports: (snapshot) => snapshotSupported(parseSaveCapabilities(undefined), snapshot) };
 const unity = { supports: (snapshot) => snapshotSupported(parseSaveCapabilities("rules=2026.1..2026.7; schema=1-14"), snapshot) };
+const seasonRealismUnity = { supports: (snapshot) => snapshotSupported(
+  parseSaveCapabilities("rules=2026.1..2026.8; schema=1-14"), snapshot) };
 const ATTRIBUTES = ["pace", "technique", "passing", "finishing", "defending", "strength", "stamina", "composure"];
 
 function simulated(careerId, rulesVersion = "2026.5", goals = 5) {
@@ -97,6 +99,22 @@ try {
   assert.deepEqual(stored.rows[0], { career_id: unityActiveId, rules_version: "2026.7" });
   assert.equal((await pool.query("SELECT count(*)::int n FROM elevenward.leaderboard_submissions WHERE account_id=$1", [a])).rows[0].n, 0);
   pass("a re-identified 2026.7 Unity career syncs under its UUID and never publishes (sync path)");
+
+  const realismCareer = { ...structuredClone(unityActive), careerId: randomUUID(), rulesVersion: "2026.8" };
+  const realismSynced = await db.syncCareer(a, request(3, realismCareer), seasonRealismUnity);
+  assert.equal(realismSynced.status, 200);
+  assert.equal(realismSynced.body.leaderboardPublished, false);
+  const realismStored = (await db.getCareerSlots(a)).find((slot) => slot.slotIndex === 3);
+  assert.equal(canonicalJson(realismStored.snapshot), canonicalJson(realismCareer));
+  const olderRealismCareer = { ...realismCareer, rulesVersion: "2026.7" };
+  for (const older of [legacy, unity]) {
+    const refused = await db.syncCareer(a, request(3, olderRealismCareer, realismStored.revision), older);
+    assert.equal(refused.body.code, "slot_requires_newer_client");
+  }
+  const realismDowngrade = await db.syncCareer(a, request(3, olderRealismCareer, realismStored.revision), seasonRealismUnity);
+  assert.equal(realismDowngrade.body.code, "career_rules_downgrade");
+  assert.equal((await pool.query("SELECT count(*)::int n FROM elevenward.leaderboard_submissions WHERE account_id=$1", [a])).rows[0].n, 0);
+  pass("2026.8 sync round-trips the snapshot, protects against old clients and downgrades, and never publishes");
 
   // A simulated 2026.5 career on the same account still ranks. The partition is shared with every other account in
   // the database (earlier runs, other suites, real players), so totals are counted relative to the rows already there

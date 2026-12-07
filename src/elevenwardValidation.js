@@ -149,7 +149,7 @@ const OVERALL_WEIGHTS = {
 };
 
 // Career goal and assist totals: simulated weeks score at most 8 per match, a
-// played week (2026.6/2026.7) at most PLAYED_MATCH_MAX_GOALS.
+// played week at most PLAYED_MATCH_MAX_GOALS.
 function careerCountCeiling(rulesVersion) {
   return PLAYED_MATCH_RULES_VERSIONS.has(rulesVersion) ? 800 * PLAYED_MATCH_MAX_GOALS : 5000;
 }
@@ -282,7 +282,7 @@ function leaderboardBoostCeiling(boostIdsUsed) {
 }
 
 export function leaderboardRejection(submission) {
-  // Played weeks (2026.6/2026.7) are the user's own line; their per-match
+  // Played weeks record the user's own line; their per-match
   // ceilings are the reviewed transport bounds, not the simulation's.
   const played = PLAYED_MATCH_RULES_VERSIONS.has(submission.rulesVersion);
   const perMatchCount = played ? PLAYED_MATCH_MAX_GOALS : 8;

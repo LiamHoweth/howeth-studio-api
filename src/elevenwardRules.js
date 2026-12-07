@@ -2,24 +2,24 @@
 // career route reads these instead of accepting free-form labels.
 
 // Executable rules, oldest first. 2026.1-2026.5 are shared by the Dart and C#
-// cores; 2026.6 (played matches) and 2026.7 (played matches plus match-only
-// perks) are produced only by the Unity core. A new rules ID is appended here
+// cores. Unity adds played matches in 2026.6, perks in 2026.7 and season
+// realism in 2026.8. A new rules ID is appended here
 // together with its scoring and validation; an existing entry never changes.
 export const ELEVENWARD_RULES_VERSIONS = Object.freeze([
-  "2026.1", "2026.2", "2026.3", "2026.4", "2026.5", "2026.6", "2026.7"
+  "2026.1", "2026.2", "2026.3", "2026.4", "2026.5", "2026.6", "2026.7", "2026.8"
 ]);
 const RULES_ORDER = new Map(ELEVENWARD_RULES_VERSIONS.map((rules, index) => [rules, index]));
 
 // Rules whose legacy score uses the role-specific weights and role contributions
 // (C# CareerSnapshot.UsesModernCareerRules).
-export const MODERN_RULES_VERSIONS = new Set(["2026.5", "2026.6", "2026.7"]);
+export const MODERN_RULES_VERSIONS = new Set(["2026.5", "2026.6", "2026.7", "2026.8"]);
 // Rules on which WeeklySimulator.Advance accepts a played match
 // (C# CareerSnapshot.UsesPlayedMatchRules).
-export const PLAYED_MATCH_RULES_VERSIONS = new Set(["2026.6", "2026.7"]);
+export const PLAYED_MATCH_RULES_VERSIONS = new Set(["2026.6", "2026.7", "2026.8"]);
 // Rules that interpret the `career.perks.v1` story flag (C# CareerPerkProgression).
-export const PERK_RULES_VERSION = "2026.7";
+export const PERK_RULES_VERSIONS = new Set(["2026.7", "2026.8"]);
 
-// Ranked policy: public boards are simulation-only. A 2026.6/2026.7 career
+// Ranked policy: public boards are simulation-only. A 2026.6–2026.8 career
 // can contain played weeks, and its 40-entry match journal cannot prove that
 // older weeks were simulated, so every career on played-match rules is excluded
 // from ranked boards. Private archives and friend comparisons still score it.

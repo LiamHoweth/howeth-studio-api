@@ -34,19 +34,19 @@ and `scripts/verifyElevenwardUnityCareers.js` check them.
 
 ## Rules identifiers
 
-Only `2026.1`-`2026.7` are accepted on sync, archives, board submissions and board
-queries; any other label is a 400/422. `2026.5`-`2026.7` use the role-specific
-legacy score. `2026.6` and `2026.7` may record played weeks (`metrics.mode` of
+Only `2026.1`–`2026.8` are accepted as Career rules IDs on sync, archives, board
+submissions and board queries. Unknown labels receive a 400/422.
+`2026.5`–`2026.8` use the role-specific legacy score. `2026.6`–`2026.8` may record played weeks (`metrics.mode` of
 `whole` or `moments` on a match journal entry). Played weeks use reviewed
 transport bounds (up to 99 goals, assists and counted role stats per match, one
 clean sheet and one player-of-the-match award, scores up to 100 including a
 shootout winner's extra goal, shot counts up to 999); simulated weeks keep the
-simulation bounds. On `2026.7` the `career.perks.v1` story flag must be a valid
+simulation bounds. On `2026.7` and `2026.8` the `career.perks.v1` story flag must be a valid
 policy-v1 value for the player's archetype and appearances.
 
 ## Ranked boards (simulation-only)
 
-Careers on `2026.6`/`2026.7`, or any snapshot that records a played week, never
+Careers on `2026.6`–`2026.8`, or any snapshot that records a played week, never
 publish to a public board: not on sync, conflict resolution, direct submission or
 re-enabling sharing. `POST /leaderboards/submissions` answers 422
 `ranked_simulation_only`; `GET /leaderboards` for those rules returns an empty

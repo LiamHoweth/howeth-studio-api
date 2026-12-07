@@ -169,13 +169,13 @@ describe("career identifiers", () => {
   });
 });
 
-describe("rules 2026.6/2026.7 transport and scoring", () => {
-  it("scores 2026.6/2026.7 with the modern role formula, not the 2026.1 formula", () => {
+describe("played-match rules transport and scoring", () => {
+  it("scores 2026.6–2026.8 with the modern role formula", () => {
     const base = simulatedSnapshot("2026.5");
     base.player.position = "defender";
     base.roleStats = { tackles: 40, interceptions: 10, cleanSheets: 3, playerOfMatchAwards: 1 };
     const modern = leaderboardSubmissionFromSync(sync(base)).legacyScore;
-    for (const rules of ["2026.6", "2026.7"]) {
+    for (const rules of ["2026.6", "2026.7", "2026.8"]) {
       const snapshot = clone(base);
       snapshot.rulesVersion = rules;
       assert.equal(leaderboardSubmissionFromSync(sync(snapshot)).legacyScore, modern, rules);
@@ -283,18 +283,33 @@ describe("rules 2026.6/2026.7 transport and scoring", () => {
     playedEntry(oldSchema).metrics.mode = "manual";
     assert.equal(sync(oldSchema), null);
   });
+
+  it("accepts season realism with played matches and perks while keeping ranked closed", () => {
+    const active = { ...clone(fixture("striker-poacher-professional@46").snapshot), rulesVersion: "2026.8" };
+    const retired = { ...clone(fixture("striker-complete-retired").snapshot), rulesVersion: "2026.8" };
+    assert.ok(playedEntry(active));
+    const syncValue = sync(active, { publishLeaderboard: true });
+    assert.ok(syncValue);
+    assert.equal(rankedSubmissionFromSync(syncValue), null);
+    assert.ok(validateArchive({ snapshot: retired }));
+    retired.storyFlags["career.perks.v1"] = "1|poacher|511";
+    assert.equal(sync(retired), null);
+    assert.equal(validateArchive({ snapshot: retired }), null);
+    playedEntry(active).rating = 9.9;
+    assert.equal(sync(active), null);
+  });
 });
 
 describe("rules allowlist", () => {
-  it("knows exactly 2026.1-2026.7", () => {
-    for (const rules of ["2026.1", "2026.2", "2026.3", "2026.4", "2026.5", "2026.6", "2026.7"]) assert.equal(knownRulesVersion(rules), rules);
-    for (const rules of ["rules-1", "2026.8", "2026.50", " 2026.5", "2026.5 ", "2026", "2027.1", "", null, 2026.5]) {
+  it("knows exactly 2026.1-2026.8", () => {
+    for (const rules of ["2026.1", "2026.2", "2026.3", "2026.4", "2026.5", "2026.6", "2026.7", "2026.8"]) assert.equal(knownRulesVersion(rules), rules);
+    for (const rules of ["rules-1", "2026.9", "2026.50", " 2026.5", "2026.5 ", "2026", "2027.1", "", null, 2026.5]) {
       assert.equal(knownRulesVersion(rules), null, String(rules));
     }
   });
 
   it("rejects arbitrary labels on sync, submission and board queries (regression: any 64-character label was accepted)", () => {
-    for (const rules of ["rules-1", "2026.8", "forged-partition"]) {
+    for (const rules of ["rules-1", "2026.9", "forged-partition"]) {
       assert.equal(sync({ ...simulatedSnapshot(), rulesVersion: rules }), null, rules);
       assert.equal(validateLeaderboardSubmission({
         careerId: "33333333-3333-4333-8333-333333333333", position: "striker", difficulty: "balanced", rulesVersion: rules,
@@ -371,6 +386,16 @@ describe("client version gate and save capabilities", () => {
     assert.equal(snapshotSupported(unity, { rulesVersion: "2026.7", schemaVersion: 15 }), false);
     assert.equal(snapshotSupported(unity, { rulesVersion: "rules-1", schemaVersion: 2 }), false);
     assert.equal(snapshotSupported(legacy, null), true);
+  });
+
+  it("withholds season realism from legacy and earlier Unity clients", () => {
+    const snapshot = { rulesVersion: "2026.8", schemaVersion: 14 };
+    assert.equal(snapshotSupported(parseSaveCapabilities(undefined), snapshot), false);
+    assert.equal(snapshotSupported(parseSaveCapabilities("rules=2026.1..2026.7; schema=1-14"), snapshot), false);
+    assert.equal(snapshotSupported(parseSaveCapabilities("rules=2026.1..2026.8; schema=1-14"), snapshot), true);
+    const id = "aaaaaaaa-0000-4000-8000-00000000001a";
+    assert.equal(rulesDowngradeRefusal({ career_id: id, rules_version: "2026.8" },
+      { careerId: id, rulesVersion: "2026.7" }).body.code, "career_rules_downgrade");
   });
 
   it("refuses slot access that would expose or overwrite an unsupported career, and same-career rules downgrades", () => {

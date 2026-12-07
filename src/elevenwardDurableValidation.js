@@ -1,6 +1,6 @@
 import {
   MODERN_RULES_VERSIONS,
-  PERK_RULES_VERSION,
+  PERK_RULES_VERSIONS,
   PLAYED_MATCH_RULES_VERSIONS,
   isPlayedJournalEntry,
 } from "./elevenwardRules.js";
@@ -23,7 +23,7 @@ const roleBounds = {
   cleanSheets: 1,
   playerOfMatchAwards: 1,
 };
-// Rules 2026.6/2026.7 played matches: the user's own line, not a simulated draw.
+// Unity played matches record the user's own line.
 // The core bounds none of these counts (PlayedMatch only refuses negatives), so
 // these are reviewed transport ceilings: two digits per match for the counted
 // stats, one clean sheet and one player-of-the-match award per match.
@@ -115,7 +115,7 @@ export function validateCareerFeatures(snapshot) {
       snapshot.matchJournal.some(isPlayedJournalEntry))
     return false;
   // Older-schema careers on pre-modern rules predate these fields. Modern rules
-  // (2026.5-2026.7) are always checked, whatever schema they claim.
+  // are always checked, whatever schema they claim.
   if (snapshot.schemaVersion < 14 && !MODERN_RULES_VERSIONS.has(snapshot.rulesVersion))
     return true;
   const appearances = snapshot.player?.appearances ?? 0,
@@ -224,9 +224,9 @@ export function validateCareerFeatures(snapshot) {
     )
   )
     return false;
-  // Only 2026.7 interprets the perk flag; older rules carry it uninterpreted.
+  // Keep this aligned with the core's IsPerkFamily predicate.
   if (
-    snapshot.rulesVersion === PERK_RULES_VERSION &&
+    PERK_RULES_VERSIONS.has(snapshot.rulesVersion) &&
     flags[PERK_FLAG_KEY] != null &&
     !validPerkFlag(flags[PERK_FLAG_KEY], snapshot.player?.archetype, appearances)
   )
