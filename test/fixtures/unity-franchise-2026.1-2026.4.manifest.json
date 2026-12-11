@@ -1,0 +1,11 @@
+{
+  "fixture": "unity-franchise-2026.1-2026.4.jsonl.gz",
+  "sha256": "90d4660e903df86c27d60f81428d8bef7ede696a2a10ecb23947bdc46ebde1da",
+  "fixtures": 10,
+  "producer": "Unity Elevenward.Core Runtime/Franchise~ (FranchiseEngine, FranchiseEconomyEngine, FranchiseClubDevelopmentEngine, FranchiseSaveStore)",
+  "unityCommit": "5df0b51",
+  "unityFranchiseRuntimeLastChange": "8219137abfd2bbba37f17fc2540ba7ee8b686e6c",
+  "generator": "unity-franchise-fixture-generator/Program.cs",
+  "regenerate": "git archive the Unity commit's Packages/com.elevenward.core into a scratch folder, copy unity-franchise-fixture-generator beside it, dotnet build -c Release -p:CorePkg=<scratch>/Packages/com.elevenward.core, run the built FranchiseFixtureGen.dll with the output path, then update sha256 here",
+  "expected": "source is FranchiseSnapshot.Encode(); sha256 is the FranchiseSaveStore envelope checksum of those bytes; envelope is the format-1 file FranchiseSaveStore writes (rules4-week2-stored is read back from a real store)"
+}

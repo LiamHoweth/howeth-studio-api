@@ -28,7 +28,14 @@ export function incomingCloudSaveWins(currentUpdatedAt, incomingUpdatedAt) {
   return new Date(incomingUpdatedAt).getTime() > new Date(currentUpdatedAt).getTime();
 }
 
-export function createDatabase(connectionString = process.env.DATABASE_URL) {
+// STUDIO_DATABASE_URL is a LOGIN member of the scoped studio_app role (migration 019,
+// docs/ELEVENWARD_DB_ROLES.md): the other products' tables only, and no Elevenward data. Unset, these
+// routes keep using the owner DATABASE_URL; migrations always do.
+export function studioDatabaseUrl(env = process.env) {
+  return env.STUDIO_DATABASE_URL || env.DATABASE_URL;
+}
+
+export function createDatabase(connectionString = studioDatabaseUrl()) {
   const pool = connectionString ? new Pool({ connectionString }) : null;
 
   return {
@@ -211,31 +218,35 @@ export function createDatabase(connectionString = process.env.DATABASE_URL) {
       return result.rows[0] ?? null;
     },
 
-    async getFeedback({ status = null, product = null, limit = 50 } = {}) {
+    // excludeProduct leaves one product's rows out (Elevenward rows go through its staff API once
+    // per-person staff identities exist; src/app.js).
+    async getFeedback({ status = null, product = null, excludeProduct = null, limit = 50 } = {}) {
       const result = await pool.query(
         `SELECT id, category, message, contact_email, source, platform, app_version,
                 product, support_code, diagnostics, status, created_at, updated_at
          FROM feedback_submissions WHERE ($1::text IS NULL OR status=$1)
            AND ($2::text IS NULL OR product=$2)
-         ORDER BY created_at DESC LIMIT $3`, [status, product, limit]
+           AND ($4::text IS NULL OR product<>$4)
+         ORDER BY created_at DESC LIMIT $3`, [status, product, limit, excludeProduct]
       );
       return result.rows;
     },
 
-    async getFeedbackSummary({ product = null } = {}) {
+    async getFeedbackSummary({ product = null, excludeProduct = null } = {}) {
       const result = await pool.query(
         `SELECT count(*)::int AS total,
                 count(*) FILTER (WHERE status = 'new')::int AS unread
-         FROM feedback_submissions WHERE ($1::text IS NULL OR product=$1)`, [product]
+         FROM feedback_submissions WHERE ($1::text IS NULL OR product=$1)
+           AND ($2::text IS NULL OR product<>$2)`, [product, excludeProduct]
       );
       return result.rows[0];
     },
 
-    async updateFeedbackStatus(id, status) {
+    async updateFeedbackStatus(id, status, { excludeProduct = null } = {}) {
       const result = await pool.query(
         `UPDATE feedback_submissions SET status = $2, updated_at = now()
-         WHERE id = $1 RETURNING id, status, updated_at`,
-        [id, status]
+         WHERE id = $1 AND ($3::text IS NULL OR product<>$3) RETURNING id, status, updated_at`,
+        [id, status, excludeProduct]
       );
       return result.rows[0] ?? null;
     },

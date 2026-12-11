@@ -1,0 +1,17 @@
+{
+  "name": "elevenward-realtime",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "jose": "^6.2.19",
+    "ws": "^8.23.1"
+  }
+}

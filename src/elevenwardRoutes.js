@@ -1,10 +1,19 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import express from "express";
 import { installElevenwardFeatureRoutes } from "./elevenwardFeaturesRoutes.js";
-import { uuidPattern } from "./elevenwardFeaturesValidation.js";
-import { createContentSigner, createContentStore, prepareContentRelease } from "./elevenwardContent.js";
+import { installElevenwardFranchiseRoutes } from "./elevenwardFranchiseRoutes.js";
+import { elevenwardClientGate, refusalStatus, sendRefusal } from "./elevenwardClientGate.js";
+import { RANKED_RULES_VERSIONS, careerIdentifier, careerIdRefusalReason } from "./elevenwardRules.js";
+import { CONTENT_KEY_ERROR, createContentSigner, createContentStore, prepareContentRelease } from "./elevenwardContent.js";
+import { silentAlerts } from "./elevenwardAlerts.js";
+import { createHealthProbe, createTrafficCounter } from "./elevenwardHealth.js";
+import { apiOrigins, localizeAssetUrl } from "./elevenwardOrigins.js";
+import { classifyRevenueCatEvent } from "./elevenwardRevenueCat.js";
+import { STAFF_ROLES, createStaffAuth } from "./elevenwardStaffAuth.js";
+import { staffSignInPage, staffSignInScript } from "./elevenwardStaffSignInPage.js";
 import {
   canonicalJson,
+  isFunnelAnalyticsEvent,
   leaderboardRejection,
   sha256,
   validateAnalytics,
@@ -13,12 +22,30 @@ import {
   validateContentBundle,
   validateLeaderboardQuery,
   validateLeaderboardSubmission,
-  validateRevenueCatEvent,
   validateSyncRequest
 } from "./elevenwardValidation.js";
 import { validateProviderCredential, validatePublicUsername, validateUsernameReport } from "./validation.js";
 
 const SESSION_DAYS = 90;
+// Analytics consent policy versions a grant may name. A denial is always
+// recorded whatever version it carries; a grant under an unlisted version is
+// refused, and events are accepted only under a listed version's grant.
+const DEFAULT_ANALYTICS_POLICY_VERSIONS = Object.freeze(["2026-09"]);
+
+export function analyticsPolicyVersions(env = process.env) {
+  const listed = typeof env.ELEVENWARD_ANALYTICS_POLICY_VERSIONS === "string"
+    ? env.ELEVENWARD_ANALYTICS_POLICY_VERSIONS.split(",").map((value) => value.trim()).filter(Boolean)
+    : [];
+  return listed.length ? listed : [...DEFAULT_ANALYTICS_POLICY_VERSIONS];
+}
+
+function analyticsFunnelPolicyVersion(env, policyVersions) {
+  const value = env.ELEVENWARD_ANALYTICS_FUNNEL_POLICY_VERSION;
+  if (typeof value !== "string" || !/^20\d{2}-(?:0[1-9]|1[0-2])$/.test(value) ||
+      DEFAULT_ANALYTICS_POLICY_VERSIONS.some((legacyVersion) => value <= legacyVersion) ||
+      !policyVersions.includes(value)) return null;
+  return value;
+}
 
 function hash(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -33,6 +60,18 @@ function leaderboardAlias(account, careerId, position) {
 function bearer(req) {
   const value = req.get("authorization");
   return value?.startsWith("Bearer ") ? value.slice(7).trim() : null;
+}
+
+// Install-bound sessions (migration 015, docs/ELEVENWARD_SESSIONS.md): a random ID the client keeps in its app
+// sandbox, never in the Keychain, so a reinstall gets a new one. Only its SHA-256 is stored.
+export const INSTALL_HEADER = "x-elevenward-install";
+const INSTALL_ID = /^[A-Za-z0-9_-]{16,128}$/;
+
+/** `{ hash: null }` without the header, `{ hash }` for a well-formed install ID, `{ invalid: true }` otherwise. */
+export function installIdentity(req) {
+  const value = req.get(INSTALL_HEADER);
+  if (value == null) return { hash: null };
+  return INSTALL_ID.test(value) ? { hash: hash(value) } : { invalid: true, hash: null };
 }
 
 function secureEqual(left, right) {
@@ -77,11 +116,23 @@ function releaseResponse(row) {
     checksum: `sha256:${row.checksum}`,
     signature: row.signature,
     signatureAlgorithm: "Ed25519",
+    // Releases signed before key IDs existed stay unkeyed; clients verify
+    // them with the original pinned key.
+    ...(row.key_id ? { keyId: row.key_id } : {}),
     locales: row.locales,
     assets: [{ kind: "content-bundle", url: row.public_url, checksum: `sha256:${row.checksum}` }],
     status: row.status,
     publishedAt: row.published_at ? new Date(row.published_at).toISOString() : null
   };
+}
+
+// Public manifests name an asset URL on the origin the client asked through
+// (see elevenwardOrigins.js); staff listings keep the stored URL.
+function publicReleaseResponse(row, req, origins) {
+  const body = releaseResponse(row);
+  if (!body) return body;
+  body.assets = body.assets.map((asset) => ({ ...asset, url: localizeAssetUrl(asset.url, req.get("host"), origins) }));
+  return body;
 }
 
 function publicAccount(account) {
@@ -101,20 +152,78 @@ function publicAccount(account) {
   };
 }
 
+// The career is already saved in another slot of this account (unique
+// account_id + career_id). Before, this surfaced as a 500.
+const CAREER_IN_OTHER_SLOT = Object.freeze({
+  status: 422,
+  body: Object.freeze({ error: "This career is already saved in another slot.", code: "career_in_other_slot" })
+});
+const careerInOtherSlot = (error) =>
+  error?.code === "23505" && error?.constraint === "career_slots_account_id_career_id_key";
+
 export function createElevenwardRouter({
   database,
   env = process.env,
   providerAuth,
   contentStore = createContentStore(env),
   contentSigner = createContentSigner(env),
-  replayChallenge
+  replayChallenge,
+  alerts = silentAlerts,
+  revocationWorker = null,
+  immediateRevocationMs = 3_000,
+  traffic = createTrafficCounter(),
+  health = {},
+  staffNow = () => Date.now(),
+  pvp
 }) {
   const router = express.Router();
+  const origins = apiOrigins(env);
+  const policyVersions = analyticsPolicyVersions(env);
+  const funnelPolicyVersion = analyticsFunnelPolicyVersion(env, policyVersions);
+  const healthProbe = createHealthProbe({ database, env, contentStore, alerts, traffic, ...health });
+  // Staff: per-person sessions (docs/ELEVENWARD_STAFF_IDENTITY.md); the shared Basic credential and
+  // ADMIN_API_KEY only while break-glass is open.
+  const staffAuth = createStaffAuth({ database, env, legacyActor: (req) => staffActor(req, env), alerts, now: staffNow });
+  // Count response classes (5xx, provider sign-in failures, sync conflicts,
+  // client refusals) for the monitor. Routes keep raising their own alerts.
+  router.use(traffic.middleware());
+  // Every route sees the client's version and save capabilities (contract v1).
+  router.use(elevenwardClientGate(env));
 
-  router.get("/health", async (_req, res, next) => {
+  // Deletion has already committed. Give provider revocation a short, bounded
+  // chance to finish now; anything left stays in the durable retry queue.
+  async function attemptProviderRevocation(result) {
+    const ids = Array.isArray(result?.jobIds) ? result.jobIds : [];
+    if (!ids.length || !revocationWorker) return;
+    let timer;
+    const attempt = revocationWorker.runDue({ ids, limit: ids.length }).catch(() =>
+      alerts.notify("provider_revocation_worker_error", { jobs: ids.length }));
+    await Promise.race([attempt, new Promise((resolve) => { timer = setTimeout(resolve, immediateRevocationMs); })]);
+    clearTimeout(timer);
+  }
+
+  async function reportWebhookFailure(event, reason) {
     try {
-      const ready = await database.ping();
-      return res.status(ready ? 200 : 503).json({ ok: ready, service: "elevenward-api", schema: "elevenward" });
+      if (database.recordWebhookFailure) {
+        await database.recordWebhookFailure({ eventId: event?.eventId ?? null, eventType: event?.eventType ?? null, reason });
+      }
+    } catch {
+      // The alert below still reaches the logs.
+    }
+    await alerts.notify("revenuecat_webhook_failure", { reason, eventType: event?.eventType ?? "unknown" });
+  }
+
+  // Readiness: database, applied migrations, replay helper, content storage and
+  // provider configuration, plus the serving build. A monitor token or staff
+  // credentials add provider presence, traffic counters and recent alert counts.
+  router.get("/health", async (req, res, next) => {
+    try {
+      const monitorToken = typeof env.ELEVENWARD_MONITOR_TOKEN === "string" && env.ELEVENWARD_MONITOR_TOKEN.length >= 32
+        ? env.ELEVENWARD_MONITOR_TOKEN : null;
+      const detailed = Boolean((monitorToken && secureEqual(bearer(req), monitorToken)) || await staffAuth.identify(req));
+      const result = await healthProbe.run({ detailed });
+      res.set("Cache-Control", "no-store");
+      return res.status(result.httpStatus).json(result.body);
     } catch (error) {
       return next(error);
     }
@@ -124,7 +233,9 @@ export function createElevenwardRouter({
     try {
       const token = bearer(req);
       if (!token || token.length < 32 || token.length > 200) return res.status(401).json({ error: "Unauthorized" });
-      const account = await database.findAccountBySessionTokenHash(hash(token));
+      // A malformed install ID can never match a bound session; an unbound session ignores it.
+      const install = installIdentity(req);
+      const account = await database.findAccountBySessionTokenHash(hash(token), install.invalid ? "invalid" : install.hash);
       if (!account) return res.status(401).json({ error: "Unauthorized" });
       req.elevenwardAccount = account;
       req.elevenwardSessionHash = hash(token);
@@ -134,39 +245,100 @@ export function createElevenwardRouter({
     }
   }
 
-  function requireStaff(req, res, next) {
-    const actorHash = staffActor(req, env);
-    if (actorHash) {
-      req.elevenwardStaffActorHash = actorHash;
-      return next();
-    }
-    res.set("WWW-Authenticate", 'Basic realm="Elevenward content studio", charset="UTF-8"');
-    return res.status(401).json({ error: "Unauthorized" });
+  // Reads need viewer, writes operator, staff administration admin. Writes also need the CSRF token.
+  const requireStaff = staffAuth.requireRole();
+  const requireViewer = staffAuth.requireRole("viewer");
+  const requireAdmin = staffAuth.requireRole("admin");
+
+  // Who is acting, for audit rows written inside a database transaction.
+  function auditActor(req) {
+    return { actorHash: req.elevenwardStaffActorHash, actorStaffId: req.elevenwardStaff?.id ?? null };
   }
 
-  async function auditStaff(req, action, resourceId, metadata = {}) {
+  async function auditStaff(req, action, resourceId, metadata = {}, resourceType = "content_release") {
     if (!database.recordStaffAction) return;
     await database.recordStaffAction({
       actorHash: req.elevenwardStaffActorHash,
+      actorStaffId: req.elevenwardStaff?.id ?? null,
       action,
-      resourceType: "content_release",
+      resourceType,
       resourceId,
       metadata
     });
   }
 
+  router.get("/staff/sign-in", (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.type("html").send(staffSignInPage());
+  });
+  router.get("/staff/sign-in.js", (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.type("js").send(staffSignInScript);
+  });
+  router.post("/staff/sessions", staffAuth.signIn);
+  router.get("/staff/session", requireViewer, (req, res) => {
+    if (!req.elevenwardStaff) return res.json({ staff: null, sharedCredential: true });
+    return res.json({ staff: req.elevenwardStaff });
+  });
+  router.delete("/staff/session", requireViewer, staffAuth.signOut);
+
+  router.get("/admin/staff", requireAdmin, async (_req, res, next) => {
+    try {
+      return res.json({ staff: await database.listStaffUsers() });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  router.patch("/admin/staff/:id", requireAdmin, async (req, res, next) => {
+    try {
+      const { role, disabled } = req.body ?? {};
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) return res.status(404).json({ error: "Staff member not found" });
+      if ((role !== undefined && !STAFF_ROLES.includes(role)) || (disabled !== undefined && typeof disabled !== "boolean") ||
+        (role === undefined && disabled === undefined)) {
+        return res.status(400).json({ error: "Send role (viewer, operator or admin) and/or disabled (boolean)" });
+      }
+      // No self-lockout: an admin cannot remove their own admin role or access.
+      if (req.elevenwardStaff?.id === req.params.id.toLowerCase() && (disabled === true || (role && role !== "admin"))) {
+        return res.status(409).json({ error: "staff_cannot_lock_out_self" });
+      }
+      const result = await database.updateStaffUser(req.params.id.toLowerCase(), { role, disabled });
+      if (!result) return res.status(404).json({ error: "Staff member not found" });
+      const { before, after } = result;
+      if (before.role !== after.role) {
+        await auditStaff(req, "staff_role_changed", after.id, { from: before.role, to: after.role }, "staff_user");
+      }
+      if (Boolean(before.disabledAt) !== Boolean(after.disabledAt)) {
+        await auditStaff(req, after.disabledAt ? "staff_disabled" : "staff_enabled", after.id, {}, "staff_user");
+      }
+      return res.json({ staff: after });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   installElevenwardFeatureRoutes(router, { database, requireAccount, requireStaff, ...(replayChallenge ? { replayChallenge } : {}) });
+  installElevenwardFranchiseRoutes(router, { database, requireAccount });
+  if (pvp) {
+    pvp.mountAccount(router, requireAccount);
+    pvp.mountStaff(router, requireStaff, (req, action, resourceId, metadata) =>
+      auditStaff(req, action, resourceId, metadata, "pvp"));
+  }
 
   async function signIn(provider, req, res, next) {
     try {
       const credential = validateProviderCredential(provider, req.body);
       if (!credential) return res.status(400).json({ error: "Invalid provider credential" });
+      const install = installIdentity(req);
+      if (install.invalid) return res.status(400).json({ error: "invalid_install_id" });
       const identity = provider === "apple"
         ? await providerAuth.verifyApple(credential)
         : await providerAuth.verifyGoogle(credential);
       const token = randomBytes(32).toString("base64url");
       const expiresAt = new Date(Date.now() + SESSION_DAYS * 86_400_000);
-      const account = await database.createAccountSession({ identity, tokenHash: hash(token), expiresAt });
+      const account = await database.createAccountSession({
+        identity, tokenHash: hash(token), expiresAt, installIdHash: install.hash
+      });
       return res.json({
         account: publicAccount(account),
         accessToken: token,
@@ -230,6 +402,26 @@ export function createElevenwardRouter({
     }
   });
 
+  // Binds the presented session to this install (docs/ELEVENWARD_SESSIONS.md "Binding an adopted session"). For a
+  // session created before the client sent x-elevenward-install: a token a Unity build adopts from Flutter, or a
+  // 1.0-era token-only session, once GET /account has validated it and the client's own install check passed. After
+  // this a reinstall is server-detected like any session bound at sign-in. Never rebinds: a session already bound to
+  // another install never reaches this handler (requireAccount revokes it with 401).
+  router.post("/auth/session/install", requireAccount, async (req, res, next) => {
+    try {
+      const install = installIdentity(req);
+      if (install.invalid) return res.status(400).json({ error: "invalid_install_id" });
+      if (!install.hash) return res.status(400).json({ error: "install_id_required" });
+      const result = await database.bindSessionInstall(req.elevenwardSessionHash, install.hash);
+      if (result === "bound" || result === "already_bound") {
+        return res.json({ installBound: true, alreadyBound: result === "already_bound" });
+      }
+      return res.status(401).json({ error: "Unauthorized" });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   router.post("/auth/sign-out", requireAccount, async (req, res, next) => {
     try {
       await database.revokeSession(req.elevenwardSessionHash);
@@ -241,13 +433,8 @@ export function createElevenwardRouter({
 
   router.delete("/account", requireAccount, async (req, res, next) => {
     try {
-      const identities = await database.getAccountIdentities(req.elevenwardAccount.id);
-      for (const identity of identities) {
-        if (identity.provider === "apple" && identity.apple_refresh_token_ciphertext) {
-          await providerAuth.revokeApple(identity.apple_refresh_token_ciphertext);
-        }
-      }
-      await database.deleteAccount(req.elevenwardAccount.id, hash(req.elevenwardAccount.id));
+      const result = await database.deleteAccount(req.elevenwardAccount.id, hash(req.elevenwardAccount.id));
+      await attemptProviderRevocation(result);
       return res.status(204).end();
     } catch (error) {
       return next(error);
@@ -281,14 +468,10 @@ export function createElevenwardRouter({
       if (database.verifyDeletionChallenge && !await database.verifyDeletionChallenge(accountId, hash(code))) {
         return res.status(400).json({ error: "Deletion code is invalid or expired" });
       }
-      const identities = await database.getAccountIdentities(accountId);
-      for (const identity of identities) {
-        if (identity.provider === "apple" && identity.apple_refresh_token_ciphertext) {
-          await providerAuth.revokeApple(identity.apple_refresh_token_ciphertext);
-        }
-      }
       const deleted = await database.confirmDeletion(accountId, hash(code), hash(accountId));
-      return deleted ? res.status(204).end() : res.status(400).json({ error: "Deletion code is invalid or expired" });
+      if (!deleted) return res.status(400).json({ error: "Deletion code is invalid or expired" });
+      await attemptProviderRevocation(deleted);
+      return res.status(204).end();
     } catch (error) {
       return next(error);
     }
@@ -296,7 +479,15 @@ export function createElevenwardRouter({
 
   router.get("/career-slots", requireAccount, async (req, res, next) => {
     try {
-      return res.json({ slots: await database.getCareerSlots(req.elevenwardAccount.id) });
+      // Withhold careers this client cannot execute; 1.2.1+ skips withheld slot
+      // indexes entirely and legacy clients simply never see them.
+      const slots = [];
+      const withheldSlots = [];
+      for (const slot of await database.getCareerSlots(req.elevenwardAccount.id)) {
+        if (req.elevenwardSupports(slot.snapshot)) slots.push(slot);
+        else withheldSlots.push(slot.slotIndex);
+      }
+      return res.json({ slots, withheldSlots });
     } catch (error) {
       return next(error);
     }
@@ -305,11 +496,15 @@ export function createElevenwardRouter({
   router.put("/career-slots/:slotIndex/sync", requireAccount, async (req, res, next) => {
     try {
       const sync = validateSyncRequest(req.params.slotIndex, req.body);
-      if (!sync) return res.status(400).json({ error: "Invalid SyncRequest" });
-      const result = await database.syncCareer(req.elevenwardAccount.id, sync);
-      return res.status(result.status).json(result.body);
+      if (!sync) {
+        const snapshot = req.body?.snapshot;
+        return res.status(400).json({ error: "Invalid SyncRequest", ...careerIdRefusalReason(snapshot?.careerId ?? snapshot?.id) });
+      }
+      const result = await database.syncCareer(req.elevenwardAccount.id, sync, { supports: req.elevenwardSupports });
+      return res.status(refusalStatus(req.elevenwardSaveCapabilities, result)).json(result.body);
     } catch (error) {
       if (error?.code === "IDEMPOTENCY_MISMATCH") return res.status(422).json({ error: error.message });
+      if (careerInOtherSlot(error)) return sendRefusal(req, res, CAREER_IN_OTHER_SLOT);
       return next(error);
     }
   });
@@ -325,11 +520,12 @@ export function createElevenwardRouter({
       const result = await database.deleteCareerSlot(
         req.elevenwardAccount.id,
         slotIndex,
-        baseRevision
+        baseRevision,
+        { supports: req.elevenwardSupports }
       );
       return result.status === 204
         ? res.status(204).end()
-        : res.status(result.status).json(result.body);
+        : res.status(refusalStatus(req.elevenwardSaveCapabilities, result)).json(result.body);
     } catch (error) {
       return next(error);
     }
@@ -339,7 +535,9 @@ export function createElevenwardRouter({
     try {
       const slotIndex = Number(req.params.slotIndex);
       if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex > 4) return res.status(400).json({ error: "Invalid slot" });
-      return res.json({ conflicts: await database.listConflicts(req.elevenwardAccount.id, slotIndex) });
+      const conflicts = await database.listConflicts(req.elevenwardAccount.id, slotIndex);
+      return res.json({ conflicts: conflicts.filter((conflict) =>
+        req.elevenwardSupports(conflict.localSnapshot) && req.elevenwardSupports(conflict.remoteSnapshot)) });
     } catch (error) {
       return next(error);
     }
@@ -356,7 +554,13 @@ export function createElevenwardRouter({
       if (resolution.localSnapshot && !validateSyncRequest(slotIndex, {
         baseRevision: 0, idempotencyKey: "00000000-0000-4000-8000-000000000000",
         snapshot: resolution.localSnapshot, publishLeaderboard: resolution.publishLeaderboard
-      })) return res.status(422).json({ error: "Invalid latest local snapshot" });
+      })) {
+        const local = resolution.localSnapshot;
+        return res.status(422).json({ error: "Invalid latest local snapshot", ...careerIdRefusalReason(local.careerId ?? local.id) });
+      }
+      if (resolution.localSnapshot && !req.elevenwardSupports(resolution.localSnapshot)) {
+        return res.status(422).json({ error: "Invalid latest local snapshot" });
+      }
       const slot = await database.resolveConflict(
         req.elevenwardAccount.id,
         slotIndex,
@@ -370,7 +574,8 @@ export function createElevenwardRouter({
           publishLeaderboard: resolution.publishLeaderboard
         }),
         resolution.localSnapshot,
-        resolution.expectedRemoteRevision
+        resolution.expectedRemoteRevision,
+        { supports: req.elevenwardSupports }
       );
       return slot === undefined
         ? res.status(404).json({ error: "Pending conflict not found" })
@@ -378,16 +583,19 @@ export function createElevenwardRouter({
     } catch (error) {
       if (error?.code === "CONFLICT_REMOTE_CHANGED") return res.status(409).json({ error: "conflict_remote_changed" });
       if (error?.code === "CONFLICT_LOCAL_MISMATCH") return res.status(422).json({ error: "conflict_local_snapshot_mismatch" });
+      if (error?.refusal) return sendRefusal(req, res, error.refusal);
+      if (careerInOtherSlot(error)) return sendRefusal(req, res, CAREER_IN_OTHER_SLOT);
       return next(error);
     }
   });
 
-  router.get("/content/manifest", async (_req, res, next) => {
+  router.get("/content/manifest", async (req, res, next) => {
     try {
       const release = await database.getContentManifest();
       if (!release) return res.status(404).json({ error: "No published content release" });
       res.set("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
-      return res.json(releaseResponse(release));
+      res.set("Vary", "Host");
+      return res.json(publicReleaseResponse(release, req, origins));
     } catch (error) {
       return next(error);
     }
@@ -399,7 +607,9 @@ export function createElevenwardRouter({
         ? req.params.releaseVersion : null;
       if (!version) return res.status(400).json({ error: "Invalid release version" });
       const release = await database.getContentManifest(version);
-      return release && release.published_at ? res.json(releaseResponse(release)) : res.status(404).json({ error: "Content release not found" });
+      if (!release?.published_at) return res.status(404).json({ error: "Content release not found" });
+      res.set("Vary", "Host");
+      return res.json(publicReleaseResponse(release, req, origins));
     } catch (error) {
       return next(error);
     }
@@ -433,7 +643,13 @@ export function createElevenwardRouter({
   router.post("/leaderboards/submissions", requireAccount, async (req, res, next) => {
     try {
       const submission = validateLeaderboardSubmission(req.body);
-      if (!submission) return res.status(400).json({ error: "Invalid LeaderboardSubmission" });
+      if (!submission) {
+        return res.status(400).json({ error: "Invalid LeaderboardSubmission", ...careerIdRefusalReason(req.body?.careerId) });
+      }
+      // Simulation-only ranked policy: played-match rules never reach a public board.
+      if (!RANKED_RULES_VERSIONS.has(submission.rulesVersion)) {
+        return res.status(422).json({ error: "Career is not eligible for the leaderboard", reason: "ranked_simulation_only" });
+      }
       const rejection = leaderboardRejection(submission);
       if (rejection) return res.status(422).json({ error: "Submission rejected", reason: rejection });
       const result = await database.upsertLeaderboardSubmission(req.elevenwardAccount.id, submission);
@@ -454,10 +670,17 @@ export function createElevenwardRouter({
     try {
       const query = validateLeaderboardQuery(req.query);
       if (!query) return res.status(400).json({ error: "position, difficulty, and rulesVersion are required" });
-      if (req.query.careerId != null && !uuidPattern.test(req.query.careerId)) return res.status(400).json({ error: "Invalid careerId" });
-      const context = database.getLeaderboardContext
-        ? await database.getLeaderboardContext(req.elevenwardAccount.id, query, req.query.careerId ?? null)
-        : null;
+      const careerId = req.query.careerId == null ? null : careerIdentifier(req.query.careerId);
+      if (req.query.careerId != null && !careerId) {
+        return res.status(400).json({ error: "Invalid careerId", ...careerIdRefusalReason(req.query.careerId) });
+      }
+      // A known but unranked partition (played-match rules) is always empty.
+      const ranked = RANKED_RULES_VERSIONS.has(query.rulesVersion);
+      const context = !ranked
+        ? { totalEntries: 0, entries: [], myEntry: null, nearbyEntries: [] }
+        : database.getLeaderboardContext
+          ? await database.getLeaderboardContext(req.elevenwardAccount.id, query, careerId)
+          : null;
       const rows = context?.entries ?? await database.getLeaderboard(query);
       const mapEntry = (row, index = 0) => ({
         rank: Number(row.rank ?? index + 1), alias: row.alias,
@@ -508,7 +731,57 @@ export function createElevenwardRouter({
         return res.status(400).json({ error: "Invalid moderation action" });
       }
       const updated = await database.resolveUsernameReport(req.params.id, action);
+      if (updated) await auditStaff(req, "username_report_resolved", String(req.params.id), { action }, "username_report");
       return updated ? res.json(updated) : res.status(404).json({ error: "Report not found" });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  // Elevenward rows of the shared feedback inbox (player messages, optional contact email), through the
+  // scoped elevenward.feedback_inbox view. Reading needs viewer, changing a status operator + CSRF; both
+  // are audited against the person (the shared credential only while break-glass is open, with no person).
+  const FEEDBACK_STATUSES = ["new", "reviewed", "resolved"];
+  router.get("/admin/feedback", requireViewer, async (req, res, next) => {
+    try {
+      const status = req.query.status ?? null;
+      if ((status !== null && !FEEDBACK_STATUSES.includes(status)) || Object.keys(req.query).some((key) => key !== "status")) {
+        return res.status(400).json({ error: "Send status (new, reviewed or resolved) or nothing" });
+      }
+      const inbox = await database.getElevenwardFeedbackInbox({ status, limit: 100 });
+      await auditStaff(req, "feedback_inbox_viewed", "elevenward", { status, returned: inbox.submissions.length }, "feedback_inbox");
+      res.set("Cache-Control", "no-store");
+      return res.json(inbox);
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  router.patch("/admin/feedback/:id", requireStaff, async (req, res, next) => {
+    try {
+      const status = req.body?.status;
+      if (!FEEDBACK_STATUSES.includes(status)) return res.status(400).json({ error: "Invalid feedback status" });
+      if (typeof req.params.id !== "string" || req.params.id.length > 100) return res.status(404).json({ error: "Feedback not found" });
+      const result = await database.updateElevenwardFeedbackStatus(req.params.id, status, auditActor(req));
+      if (!result) return res.status(404).json({ error: "Feedback not found" });
+      res.set("Cache-Control", "no-store");
+      return res.json(result.after);
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  // A player's request to erase what they sent (support runbook, deletion requests): blanks the contact
+  // email, message and diagnostics of one ticket. Operator + CSRF, audited with the person in the same
+  // transaction. Repeating it is harmless.
+  router.post("/admin/feedback/:id/erasure", requireStaff, async (req, res, next) => {
+    try {
+      if (typeof req.params.id !== "string" || req.params.id.length > 100) return res.status(404).json({ error: "Feedback not found" });
+      if (req.body?.confirm !== "erase") return res.status(400).json({ error: "Send confirm: \"erase\"" });
+      const erased = await database.eraseElevenwardFeedback(req.params.id, auditActor(req));
+      if (!erased) return res.status(404).json({ error: "Feedback not found" });
+      res.set("Cache-Control", "no-store");
+      return res.json({ erasure: erased });
     } catch (error) {
       return next(error);
     }
@@ -531,16 +804,24 @@ export function createElevenwardRouter({
     }
   });
 
+  // RevenueCat counts only HTTP 200 as delivered and retries anything else. Every
+  // authenticated event we deliberately ignore is therefore acknowledged with 200;
+  // malformed or contradictory events return 400 and raise an alert.
   router.post("/webhooks/revenuecat", async (req, res, next) => {
+    if (!env.REVENUECAT_WEBHOOK_SECRET || !secureEqual(bearer(req), env.REVENUECAT_WEBHOOK_SECRET)) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    const event = classifyRevenueCatEvent(req.body);
+    if (event.kind === "invalid") {
+      await reportWebhookFailure(event, event.reason);
+      return res.status(400).json({ error: "Invalid RevenueCat event", reason: event.reason });
+    }
     try {
-      if (!env.REVENUECAT_WEBHOOK_SECRET || !secureEqual(bearer(req), env.REVENUECAT_WEBHOOK_SECRET)) {
-        return res.status(401).json({ error: "Unauthorized" });
-      }
-      const event = validateRevenueCatEvent(req.body);
-      if (!event) return res.status(400).json({ error: "Invalid RevenueCat event" });
       const result = await database.processRevenueCatEvent(event, sha256(canonicalJson(req.body)));
-      return res.status(202).json({ accepted: true, duplicate: result.duplicate });
+      if (event.alert && !result.duplicate) await reportWebhookFailure(event, event.reason);
+      return res.status(200).json({ accepted: true, duplicate: result.duplicate, outcome: result.outcome ?? null });
     } catch (error) {
+      await reportWebhookFailure(event, "processing_error");
       return next(error);
     }
   });
@@ -549,6 +830,9 @@ export function createElevenwardRouter({
     try {
       const consent = validateConsent(req.body);
       if (!consent) return res.status(400).json({ error: "Invalid analytics consent" });
+      if (consent.state === "granted" && !policyVersions.includes(consent.policyVersion)) {
+        return res.status(422).json({ error: "unsupported_policy_version", supportedPolicyVersions: policyVersions });
+      }
       const row = await database.setAnalyticsConsent(req.elevenwardAccount.id, consent);
       return res.json({ state: row.state, policyVersion: row.policy_version, updatedAt: new Date(row.updated_at).toISOString() });
     } catch (error) {
@@ -558,9 +842,14 @@ export function createElevenwardRouter({
 
   router.post("/analytics/events", requireAccount, async (req, res, next) => {
     try {
-      const events = validateAnalytics(req.body);
+      const client = req.elevenwardClient;
+      const includeFunnel = funnelPolicyVersion !== null && client?.product === "unity" && (client.version?.[0] ?? 0) >= 2;
+      const events = validateAnalytics(req.body, { includeFunnel });
       if (!events) return res.status(400).json({ error: "Invalid analytics events" });
-      const result = await database.insertAnalyticsEvents(req.elevenwardAccount.id, events);
+      const requiredPolicyVersions = events.some((event) => isFunnelAnalyticsEvent(event.eventName))
+        ? [funnelPolicyVersion]
+        : policyVersions;
+      const result = await database.insertAnalyticsEvents(req.elevenwardAccount.id, events, { policyVersions: requiredPolicyVersions });
       return result.consent
         ? res.status(202).json({ accepted: result.accepted })
         : res.status(403).json({ error: "Analytics consent not granted" });
@@ -569,12 +858,12 @@ export function createElevenwardRouter({
     }
   });
 
-  router.post("/admin/content/validate", requireStaff, (req, res) => {
+  router.post("/admin/content/validate", requireViewer, (req, res) => {
     const report = validateContentBundle(req.body);
     return res.status(report.valid ? 200 : 422).json(report);
   });
 
-  router.post("/admin/content/preview", requireStaff, (req, res) => {
+  router.post("/admin/content/preview", requireViewer, (req, res) => {
     const report = validateContentBundle(req.body);
     return res.status(report.valid ? 200 : 422).json({
       ...report,
@@ -598,6 +887,7 @@ export function createElevenwardRouter({
         locales: prepared.validation.locales,
         checksum: prepared.checksum,
         signature: prepared.signature,
+        keyId: prepared.keyId,
         objectKey: prepared.objectKey,
         publicUrl,
         manifest: { ...prepared.manifest, assets: [{ ...prepared.manifest.assets[0], url: publicUrl }] },
@@ -605,12 +895,28 @@ export function createElevenwardRouter({
       });
       await auditStaff(req, "content_release_created", prepared.validation.releaseVersion, {
         checksum: prepared.checksum,
-        locales: prepared.validation.locales
+        locales: prepared.validation.locales,
+        keyId: prepared.keyId ?? null
       });
       return res.status(201).json(releaseResponse(row));
     } catch (error) {
       if (error?.code === "23505") return res.status(409).json({ error: "Release version already exists" });
+      if (error?.code === CONTENT_KEY_ERROR) return res.status(409).json({ error: error.message });
       return next(error);
+    }
+  });
+
+  // Public identity of the production signing key (never private material), so
+  // staff can confirm it matches the key set in the app builds before the
+  // first keyed release (docs/ELEVENWARD_CONTENT_KEY_ROTATION.md).
+  router.get("/admin/content/signing-key", requireStaff, (_req, res) => {
+    if (typeof contentSigner.identity !== "function") {
+      return res.status(501).json({ error: "Content signer does not report its identity" });
+    }
+    try {
+      return res.json(contentSigner.identity());
+    } catch (error) {
+      return res.status(503).json({ error: "Content signing key is not usable", detail: error.message });
     }
   });
 
@@ -672,5 +978,8 @@ export function createElevenwardRouter({
     }
   });
 
+  // The studio console (src/app.js) opens /admin with a staff session and applies the same
+  // break-glass rule to Elevenward rows of the shared feedback inbox.
+  router.staffAuth = staffAuth;
   return router;
 }

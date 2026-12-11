@@ -1,0 +1,1006 @@
+{
+  "policy": "elevenward-revenuecat-sandbox-matrix/1",
+  "about": "Webhook replay fixtures for the StoreKit sandbox purchase matrix. Each scenario is one matrix row (row 0 = setup checks): events are RevenueCat webhook bodies built from a template in ../revenuecat/ with the listed fields set, delivered in order to POST /v1/elevenward/webhooks/revenuecat, with the expected HTTP status and receipt outcome, then the expected GET /entitlements rows per account. Rows with no server event (3, 4, 5, 6, 9, 10, 14) are client-only and absent here. Placeholders: ${run} (unique per run), ${X}/${Y} (account UUIDs), ${guest}/${guest2} ($RCAnonymousID values), ${t+N} (run start plus N seconds, in ms). scripts/replayRevenueCatMatrix.js replays them against a disposable PostgreSQL; with --events it replays an exported sandbox run instead.",
+  "environment": "SANDBOX",
+  "scenarios": [
+    {
+      "row": 0,
+      "case": "RevenueCat dashboard 'Send test event' (proves the URL and Authorization header)",
+      "accounts": [],
+      "events": [
+        {
+          "template": "test_event.json",
+          "set": {
+            "id": "${run}-r0-test"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "ignored:informational_type"
+          }
+        }
+      ],
+      "entitlements": {}
+    },
+    {
+      "row": 1,
+      "case": "Buy each product, signed in",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r1-vip",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r1-tx-vip",
+            "original_transaction_id": "${run}-r1-tx-vip",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r1-dd",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.double_development",
+            "entitlement_ids": [
+              "double_development"
+            ],
+            "transaction_id": "${run}-r1-tx-dd",
+            "original_transaction_id": "${run}-r1-tx-dd",
+            "event_timestamp_ms": "${t+11}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r1-dm",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.double_money",
+            "entitlement_ids": [
+              "double_money"
+            ],
+            "transaction_id": "${run}-r1-tx-dm",
+            "original_transaction_id": "${run}-r1-tx-dm",
+            "event_timestamp_ms": "${t+12}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r1-aa",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.all_access",
+            "entitlement_ids": [
+              "all_access"
+            ],
+            "transaction_id": "${run}-r1-tx-aa",
+            "original_transaction_id": "${run}-r1-tx-aa",
+            "event_timestamp_ms": "${t+13}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "vip_starter_pack",
+            "state": "active"
+          },
+          {
+            "id": "double_development",
+            "state": "active"
+          },
+          {
+            "id": "double_money",
+            "state": "active"
+          },
+          {
+            "id": "all_access",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 2,
+      "case": "All-Access on a clean account (the event lists vip_starter_pack and all_access; the row is all_access)",
+      "accounts": [
+        "Y"
+      ],
+      "events": [
+        {
+          "template": "multi_entitlement_all_access.json",
+          "set": {
+            "id": "${run}-r2-aa",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${Y}",
+            "original_app_user_id": "${Y}",
+            "aliases": [
+              "${Y}"
+            ],
+            "product_id": "com.howethstudio.elevenward.all_access",
+            "entitlement_ids": [
+              "vip_starter_pack",
+              "all_access"
+            ],
+            "transaction_id": "${run}-r2-tx",
+            "original_transaction_id": "${run}-r2-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "Y": [
+          {
+            "id": "all_access",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 7,
+      "case": "Ask to Buy / SCA: nothing until approval, then the purchase",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r7-approved",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.double_money",
+            "entitlement_ids": [
+              "double_money"
+            ],
+            "transaction_id": "${run}-r7-tx",
+            "original_transaction_id": "${run}-r7-tx",
+            "event_timestamp_ms": "${t+3600}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "double_money",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 8,
+      "case": "Failed payment: no event, no row",
+      "accounts": [
+        "X"
+      ],
+      "events": [],
+      "entitlements": {
+        "X": []
+      }
+    },
+    {
+      "row": 11,
+      "case": "Refund (sandbox refund arrives as CANCELLATION, cancel_reason CUSTOMER_SUPPORT)",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r11-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r11-tx",
+            "original_transaction_id": "${run}-r11-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "aliased_refund_cancellation.json",
+          "set": {
+            "id": "${run}-r11-refund",
+            "type": "CANCELLATION",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r11-tx",
+            "original_transaction_id": "${run}-r11-tx",
+            "event_timestamp_ms": "${t+20}",
+            "purchased_at_ms": "${t+0}",
+            "cancel_reason": "CUSTOMER_SUPPORT"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "vip_starter_pack",
+            "state": "refunded"
+          }
+        ]
+      }
+    },
+    {
+      "row": 12,
+      "case": "Revocation (developer or Family Sharing revoke: CANCELLATION without a refund reason)",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r12-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.double_development",
+            "entitlement_ids": [
+              "double_development"
+            ],
+            "transaction_id": "${run}-r12-tx",
+            "original_transaction_id": "${run}-r12-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "aliased_refund_cancellation.json",
+          "set": {
+            "id": "${run}-r12-revoke",
+            "type": "CANCELLATION",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.double_development",
+            "entitlement_ids": [
+              "double_development"
+            ],
+            "transaction_id": "${run}-r12-tx",
+            "original_transaction_id": "${run}-r12-tx",
+            "event_timestamp_ms": "${t+20}",
+            "purchased_at_ms": "${t+0}",
+            "cancel_reason": "DEVELOPER_INITIATED"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "double_development",
+            "state": "revoked"
+          }
+        ]
+      }
+    },
+    {
+      "row": 13,
+      "case": "Refund reversed",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r13-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r13-tx",
+            "original_transaction_id": "${run}-r13-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "aliased_refund_cancellation.json",
+          "set": {
+            "id": "${run}-r13-refund",
+            "type": "CANCELLATION",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r13-tx",
+            "original_transaction_id": "${run}-r13-tx",
+            "event_timestamp_ms": "${t+20}",
+            "purchased_at_ms": "${t+0}",
+            "cancel_reason": "CUSTOMER_SUPPORT"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r13-reversed",
+            "type": "REFUND_REVERSED",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r13-tx",
+            "original_transaction_id": "${run}-r13-tx",
+            "event_timestamp_ms": "${t+30}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "vip_starter_pack",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 15,
+      "case": "Delayed webhook: an older event delivered after a newer one never overwrites it",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "aliased_refund_cancellation.json",
+          "set": {
+            "id": "${run}-r15-refund",
+            "type": "CANCELLATION",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r15-tx",
+            "original_transaction_id": "${run}-r15-tx",
+            "event_timestamp_ms": "${t+20}",
+            "purchased_at_ms": "${t+0}",
+            "cancel_reason": "CUSTOMER_SUPPORT"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r15-late-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r15-tx",
+            "original_transaction_id": "${run}-r15-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "stale"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "vip_starter_pack",
+            "state": "refunded"
+          }
+        ]
+      }
+    },
+    {
+      "row": 16,
+      "case": "Duplicate delivery (RevenueCat resend)",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r16-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.double_money",
+            "entitlement_ids": [
+              "double_money"
+            ],
+            "transaction_id": "${run}-r16-tx",
+            "original_transaction_id": "${run}-r16-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r16-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.double_money",
+            "entitlement_ids": [
+              "double_money"
+            ],
+            "transaction_id": "${run}-r16-tx",
+            "original_transaction_id": "${run}-r16-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied",
+            "duplicate": true
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "double_money",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 17,
+      "case": "Guest purchase, then sign-in and Restore (RevenueCat transfers the anonymous purchase to the account)",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r17-guest-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${guest}",
+            "original_app_user_id": "${guest}",
+            "aliases": [
+              "${guest}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r17-tx",
+            "original_transaction_id": "${run}-r17-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "pending_unlinked"
+          }
+        },
+        {
+          "template": "transfer_account_to_account.json",
+          "set": {
+            "id": "${run}-r17-transfer",
+            "transferred_from": [
+              "${guest}"
+            ],
+            "transferred_to": [
+              "${X}"
+            ],
+            "event_timestamp_ms": "${t+20}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "transferred"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "vip_starter_pack",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 17,
+      "variant": "b",
+      "case": "Guest purchase, then sign-in where RevenueCat aliases instead of transferring: the row waits until an event names the account",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r17b-guest-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${guest2}",
+            "original_app_user_id": "${guest2}",
+            "aliases": [
+              "${guest2}"
+            ],
+            "product_id": "com.howethstudio.elevenward.double_development",
+            "entitlement_ids": [
+              "double_development"
+            ],
+            "transaction_id": "${run}-r17b-tx",
+            "original_transaction_id": "${run}-r17b-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "pending_unlinked"
+          }
+        },
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r17b-next",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${guest2}",
+            "aliases": [
+              "${guest2}",
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.double_money",
+            "entitlement_ids": [
+              "double_money"
+            ],
+            "transaction_id": "${run}-r17b-tx2",
+            "original_transaction_id": "${run}-r17b-tx2",
+            "event_timestamp_ms": "${t+20}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "double_development",
+            "state": "active"
+          },
+          {
+            "id": "double_money",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 18,
+      "case": "Account switch with RevenueCat 'keep with original App User ID': no event, Y gets nothing",
+      "accounts": [
+        "X",
+        "Y"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r18-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r18-tx",
+            "original_transaction_id": "${run}-r18-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "vip_starter_pack",
+            "state": "active"
+          }
+        ],
+        "Y": []
+      }
+    },
+    {
+      "row": 18,
+      "variant": "b",
+      "case": "Account switch with RevenueCat 'transfer to new App User ID': TRANSFER moves the pass from X to Y",
+      "accounts": [
+        "X",
+        "Y"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r18b-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r18b-tx",
+            "original_transaction_id": "${run}-r18b-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "template": "transfer_account_to_account.json",
+          "set": {
+            "id": "${run}-r18b-transfer",
+            "transferred_from": [
+              "${X}"
+            ],
+            "transferred_to": [
+              "${Y}"
+            ],
+            "event_timestamp_ms": "${t+20}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "transferred"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [],
+        "Y": [
+          {
+            "id": "vip_starter_pack",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 19,
+      "case": "Cross-device: Restore on a second device sends no new purchase event; the row is unchanged",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r19-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.all_access",
+            "entitlement_ids": [
+              "all_access"
+            ],
+            "transaction_id": "${run}-r19-tx",
+            "original_transaction_id": "${run}-r19-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "all_access",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 20,
+      "case": "Delete the account with an owned pass; a late event for it is acknowledged and never re-creates purchase data",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r20-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r20-tx",
+            "original_transaction_id": "${run}-r20-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        },
+        {
+          "action": "deleteAccount",
+          "account": "X"
+        },
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r20-late",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.vip",
+            "entitlement_ids": [
+              "vip_starter_pack"
+            ],
+            "transaction_id": "${run}-r20-tx",
+            "original_transaction_id": "${run}-r20-tx",
+            "event_timestamp_ms": "${t+20}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "ignored:deleted_account"
+          }
+        }
+      ],
+      "entitlements": {},
+      "deletedAccounts": [
+        "X"
+      ]
+    },
+    {
+      "row": 21,
+      "case": "Legacy owner: extra_career_slots stays mapped",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "guest_non_renewing_purchase.json",
+          "set": {
+            "id": "${run}-r21-buy",
+            "type": "NON_RENEWING_PURCHASE",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ],
+            "product_id": "com.howethstudio.elevenward.extra_slots",
+            "entitlement_ids": [
+              "extra_career_slots"
+            ],
+            "transaction_id": "${run}-r21-tx",
+            "original_transaction_id": "${run}-r21-tx",
+            "event_timestamp_ms": "${t+10}",
+            "purchased_at_ms": "${t+0}"
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "applied"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": [
+          {
+            "id": "extra_career_slots",
+            "state": "active"
+          }
+        ]
+      }
+    },
+    {
+      "row": 0,
+      "variant": "billing",
+      "case": "Informational types (billing issue) are acknowledged without a change",
+      "accounts": [
+        "X"
+      ],
+      "events": [
+        {
+          "template": "billing_issue.json",
+          "set": {
+            "id": "${run}-r0-billing",
+            "app_user_id": "${X}",
+            "original_app_user_id": "${X}",
+            "aliases": [
+              "${X}"
+            ]
+          },
+          "expect": {
+            "status": 200,
+            "outcome": "ignored:informational_type"
+          }
+        }
+      ],
+      "entitlements": {
+        "X": []
+      }
+    }
+  ]
+}

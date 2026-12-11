@@ -5,6 +5,11 @@ const fmt = value => value == null ? "—" : Number(value).toLocaleString();
 const pct = value => value == null ? "—" : (Number(value) * 100).toFixed(1) + "%";
 const date = value => value ? new Date(value).toLocaleString() : "—";
 let apps = [];
+// "studio": the shared studio credential (every app). "elevenward_staff": a per-person Elevenward staff
+// session (docs/ELEVENWARD_STAFF_IDENTITY.md), which sees only the Elevenward workspace.
+let session = { kind: "studio" };
+const STAFF_SIGN_IN = "/v1/elevenward/staff/sign-in";
+const ELEVENWARD_FEEDBACK = "/v1/elevenward/admin/feedback";
 let current = { app: "all", view: "overview" };
 let controller;
 let generation = 0;
@@ -76,12 +81,20 @@ function table(headers, rows, cells, caption) {
   wrap.append(table);
   return wrap;
 }
+// Elevenward staff sessions (docs/ELEVENWARD_STAFF_IDENTITY.md): writes echo the CSRF cookie in a header.
+function staffCsrf() {
+  const match = document.cookie.match(/(?:^|;\s*)__Host-elw_staff_csrf=([A-Za-z0-9_-]+)/);
+  return match ? { "x-elevenward-csrf": match[1] } : {};
+}
 async function json(path, { signal, ...init } = {}) {
   const response = await fetch(path, {
     credentials: "same-origin", cache: "no-store", signal,
-    ...init, headers: { "content-type": "application/json", ...init.headers }
+    ...init, headers: { "content-type": "application/json", ...staffCsrf(), ...init.headers }
   });
-  if (!response.ok) throw new Error(response.status === 401 ? "Session expired. Reload to sign in." : "Request failed (HTTP " + response.status + ").");
+  if (!response.ok) {
+    if (response.status === 401 && path.startsWith("/v1/elevenward/")) throw new Error("Elevenward staff sign-in required (" + STAFF_SIGN_IN + ").");
+    throw new Error(response.status === 401 ? "Session expired. Reload to sign in." : "Request failed (HTTP " + response.status + ").");
+  }
   return response.json();
 }
 function status(message, error = false) {
@@ -227,7 +240,7 @@ async function elevenward(signal, errors) {
       const s = data.summary;
       if (!s) { panel.append(empty("No operational summary", "This source has not supplied summary data.")); return; }
       panel.append(metrics([["Accounts", fmt(s.accounts)], ["Active sessions", fmt(s.activeSessions)], ["Career slots", fmt(s.careerSlots)], ["Pending sync conflicts", fmt(s.pendingConflicts)], ["Active entitlements", fmt(s.activeEntitlements)], ["Events · 24 hours", fmt(s.analyticsEvents24h)], ["Unprocessed webhooks", fmt(s.unprocessedWebhooks)], ["Published content", s.publishedRelease || "—"]]));
-      panel.append(table(["Time", "Action", "Resource"], data.actions || [], [r => date(r.createdAt || r.created_at), r => r.action, r => r.resourceType || r.resource_type], "Recent staff activity · up to 25 actions"));
+      panel.append(table(["Time", "Who", "Action", "Resource"], data.actions || [], [r => date(r.createdAt || r.created_at), r => r.actor?.email || (r.actor?.sharedCredential ? "Shared credential" : "—"), r => r.action, r => r.resourceType || r.resource_type], "Recent staff activity · up to 25 actions"));
     }, signal, errors),
     populate(releases, "/v1/elevenward/admin/content/releases", (data, panel) => panel.append(table(["Release", "Status", "Minimum client", "Maximum client", "Published"], data.releases, [r => r.releaseVersion, r => r.status, r => r.compatibleClient?.minimum, r => r.compatibleClient?.maximum || "—", r => date(r.publishedAt)], "Content release history")), signal, errors)
   ]);
@@ -244,11 +257,8 @@ function actionButton(label, action, className = "") {
   });
   return button;
 }
-async function feedback(app, signal, errors) {
-  if (app && !app.feedback) { messagePanel("Feedback", app.name + " does not yet send feedback to this console."); return; }
-  const panel = placeholder("Feedback inbox", "Up to 100 most recent submissions from " + (app ? app.name : "connected feedback sources") + ".");
-  const query = app ? "?product=" + encodeURIComponent(app.id) : "";
-  await populate(panel, "/api/v1/admin/feedback" + query, (data, node) => {
+function inbox(panel, loadPath, patchPath, signal, errors, erasePath = null) {
+  return populate(panel, loadPath, (data, node) => {
     node.append(metrics([["Unread", fmt(data.summary.unread)], ["All submissions", fmt(data.summary.total)]]));
     const toolbar = element("div", null, "toolbar");
     const searchLabel = element("label", "Search messages");
@@ -265,11 +275,24 @@ async function feedback(app, signal, errors) {
         r => date(r.created_at), r => appName(r.product || "football_era"), r => r.category + " / " + r.source + (r.app_version ? " · " + r.app_version : ""),
         r => { const message = element("div", r.message, "message"); if (r.diagnostics && Object.keys(r.diagnostics).length) { const details = element("details"); details.append(element("summary", "Reviewed diagnostics"), element("pre", JSON.stringify(r.diagnostics, null, 2))); message.append(details); } return message; },
         r => r.support_code || "—", r => r.contact_email || "—", r => element("span", r.status, "badge"),
-        r => { const actions = element("div"); for (const [state, label] of [["reviewed", "Mark reviewed"], ["resolved", "Resolve"]]) { if (r.status !== state) actions.append(actionButton(label, () => json("/api/v1/admin/feedback/" + encodeURIComponent(r.id), { method: "PATCH", body: JSON.stringify({ status: state }) }))); } return actions; }
+        r => { const actions = element("div"); for (const [state, label] of [["reviewed", "Mark reviewed"], ["resolved", "Resolve"]]) { if (r.status !== state) actions.append(actionButton(label, () => json(patchPath(r), { method: "PATCH", body: JSON.stringify({ status: state }) }))); } if (erasePath) actions.append(actionButton("Erase personal data", () => window.confirm("Erase this ticket's reply email, message and diagnostics? This cannot be undone.") ? json(erasePath(r), { method: "POST", body: JSON.stringify({ confirm: "erase" }) }) : false, "danger")); return actions; }
       ], "Recent feedback · filtered within the loaded 100 submissions"));
     }
     search.addEventListener("input", draw); filter.addEventListener("change", draw); draw();
   }, signal, errors);
+}
+// Elevenward feedback is read and triaged through the Elevenward staff API, so the audit trail names the person.
+function elevenwardInbox(signal, errors) {
+  const panel = placeholder("Elevenward · feedback inbox", "Up to 100 most recent Elevenward submissions. Reading, status changes and erasure requests are recorded against your staff account.");
+  return inbox(panel, ELEVENWARD_FEEDBACK, r => ELEVENWARD_FEEDBACK + "/" + encodeURIComponent(r.id), signal, errors, r => ELEVENWARD_FEEDBACK + "/" + encodeURIComponent(r.id) + "/erasure");
+}
+async function feedback(app, signal, errors) {
+  if (app && !app.feedback) { messagePanel("Feedback", app.name + " does not yet send feedback to this console."); return; }
+  if (app?.id === "elevenward") { await elevenwardInbox(signal, errors); return; }
+  const panel = placeholder("Feedback inbox", "Up to 100 most recent submissions from " + (app ? app.name : "connected feedback sources other than Elevenward") + ".");
+  const query = app ? "?product=" + encodeURIComponent(app.id) : "?exclude=elevenward";
+  const shared = inbox(panel, "/api/v1/admin/feedback" + query, r => "/api/v1/admin/feedback/" + encodeURIComponent(r.id), signal, errors);
+  await Promise.all(app ? [shared] : [shared, elevenwardInbox(signal, errors)]);
 }
 async function moderation(app, signal, errors) {
   const sources = app ? [app].filter(source => source.adapter) : apps.filter(source => source.adapter);
@@ -299,7 +322,8 @@ async function moderation(app, signal, errors) {
 }
 function route() {
   const [app, view] = location.hash.replace(/^#\//, "").split("/");
-  return { app: apps.some(item => item.id === app) ? app : "all", view: ["overview", "feedback", "moderation"].includes(view) ? view : "overview" };
+  const fallback = session.kind === "elevenward_staff" ? "elevenward" : "all";
+  return { app: apps.some(item => item.id === app) ? app : fallback, view: ["overview", "feedback", "moderation"].includes(view) ? view : "overview" };
 }
 async function load() {
   controller?.abort();
@@ -341,10 +365,36 @@ async function load() {
   } catch (error) { if (!signal.aborted) status("Workspace unavailable. " + error.message, true); }
   finally { if (token === generation) { $("content").setAttribute("aria-busy", "false"); $("refresh").disabled = false; } }
 }
+async function signOut() {
+  try { await fetch("/v1/elevenward/staff/session", { method: "DELETE", credentials: "same-origin", headers: staffCsrf() }); }
+  finally { location.assign(STAFF_SIGN_IN); }
+}
+// The topbar names the signed-in staff member (with sign-out), or offers staff sign-in to the studio credential.
+async function identity() {
+  const node = $("identity");
+  let staff = session.kind === "elevenward_staff" ? session.staff : null;
+  // Ask only when a staff session cookie pair exists, so the studio credential alone raises no break-glass alert.
+  if (!staff && staffCsrf()["x-elevenward-csrf"]) {
+    try {
+      const response = await fetch("/v1/elevenward/staff/session", { credentials: "same-origin", cache: "no-store" });
+      if (response.ok) staff = (await response.json()).staff;
+    } catch { /* The studio credential still works without a staff session. */ }
+  }
+  if (!staff) {
+    const link = element("a", "Elevenward staff sign-in", "row-link"); link.href = STAFF_SIGN_IN;
+    node.replaceChildren(element("span", "STUDIO"), link);
+    return;
+  }
+  const out = element("button", "Sign out", "small"); out.type = "button"; out.addEventListener("click", signOut);
+  node.replaceChildren(element("span", staff.email + " · " + staff.role), out);
+}
 async function init() {
   try {
     const data = await json("/api/v1/admin/apps");
     apps = data.apps;
+    session = data.session || { kind: "studio" };
+    if (session.kind === "elevenward_staff") $("app-select").querySelector('option[value="all"]')?.remove();
+    void identity();
     apps.forEach(app => { const option = element("option", app.name); option.value = app.id; $("app-select").append(option); });
     $("app-select").addEventListener("change", () => { location.hash = "#/" + $("app-select").value + "/" + current.view; });
     $("refresh").addEventListener("click", load);

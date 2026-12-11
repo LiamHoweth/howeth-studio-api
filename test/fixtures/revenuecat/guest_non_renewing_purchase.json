@@ -1,0 +1,43 @@
+{
+  "event": {
+    "event_timestamp_ms": 1795000000000,
+    "product_id": "com.howethstudio.elevenward.vip",
+    "period_type": "NORMAL",
+    "purchased_at_ms": 1794999990000,
+    "expiration_at_ms": null,
+    "environment": "SANDBOX",
+    "entitlement_id": null,
+    "entitlement_ids": [
+      "vip_starter_pack"
+    ],
+    "presented_offering_id": "default",
+    "transaction_id": "2000000123456789",
+    "original_transaction_id": "2000000123456789",
+    "is_family_share": false,
+    "country_code": "US",
+    "app_user_id": "$RCAnonymousID:0f8fad5bd9cb469fa16570867728950e",
+    "aliases": [
+      "$RCAnonymousID:0f8fad5bd9cb469fa16570867728950e"
+    ],
+    "original_app_user_id": "$RCAnonymousID:0f8fad5bd9cb469fa16570867728950e",
+    "currency": "USD",
+    "price": 4.99,
+    "price_in_purchased_currency": 4.99,
+    "subscriber_attributes": {
+      "$locale": {
+        "value": "en_US",
+        "updated_at_ms": 1794999990000
+      }
+    },
+    "store": "APP_STORE",
+    "takehome_percentage": 0.85,
+    "tax_percentage": 0.0,
+    "commission_percentage": 0.15,
+    "offer_code": null,
+    "type": "NON_RENEWING_PURCHASE",
+    "id": "rc-evt-guest-purchase",
+    "app_id": "app1a2b3c4d5e",
+    "experiments": []
+  },
+  "api_version": "1.0"
+}

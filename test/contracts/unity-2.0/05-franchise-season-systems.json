@@ -1,0 +1,146 @@
+{
+  "client": "unity-2.0",
+  "title": "Unity: franchise.2026.5 saves after the client declares .5",
+  "source": "PROVISIONAL (docs/ELEVENWARD_FRANCHISE_SYNC.md 'Adding Franchise rules'; snapshots are real Unity core output). The default unity-2.0 header declares .1-.4, as FranchiseSync.CapabilitiesHeader() does until the server takes .5.",
+  "steps": [
+    {
+      "name": "sign in",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "provider": "apple"
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{43}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "token": "accessToken"
+      }
+    },
+    {
+      "name": "upload a .5 save mid-season with a loan and a pending event (declaring .5)",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/franchise-slots/0/sync",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789",
+        "x-elevenward-save-capabilities": "rules=2026.1..2026.7; schema=1-14; franchise=franchise.2026.1..franchise.2026.5"
+      },
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:f5}",
+        "snapshot": {
+          "$fixture": "../../fixtures/unity-franchise-2026.5.jsonl.gz#rules5-loan-in-pending-event!source"
+        },
+        "sha256": {
+          "$fixture": "../../fixtures/unity-franchise-2026.5.jsonl.gz#rules5-loan-in-pending-event!sha256"
+        },
+        "updatedAt": "2026-11-25T12:00:00.000Z"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "rulesVersion": "franchise.2026.5"
+          }
+        }
+      }
+    },
+    {
+      "name": "a .5 client sees it",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/franchise-slots",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789",
+        "x-elevenward-save-capabilities": "rules=2026.1..2026.7; schema=1-14; franchise=franchise.2026.1..franchise.2026.5"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slots": {
+            "$length": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "a .5 client downloads the exact bytes",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/franchise-slots/0",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789",
+        "x-elevenward-save-capabilities": "rules=2026.1..2026.7; schema=1-14; franchise=franchise.2026.1..franchise.2026.5"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "snapshot": {
+              "$fixture": "../../fixtures/unity-franchise-2026.5.jsonl.gz#rules5-loan-in-pending-event!source"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a client declaring only .1-.4 has it withheld",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/franchise-slots",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slots": [],
+          "withheldSlots": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "and can't download it",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/franchise-slots/0",
+      "auth": "${token}",
+      "headers": {
+        "x-elevenward-install": "unityInstallA_0123456789"
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "code": "franchise_requires_newer_client"
+        }
+      }
+    }
+  ]
+}

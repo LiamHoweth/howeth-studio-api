@@ -1,0 +1,8 @@
+{
+  "contract": "elevenward-consent-migration/1",
+  "status": "final",
+  "file": "vectors.json",
+  "sha256": "e19b492f2846bda1be365aef84bc47d760cb53f27993b0c617b9886e64bb2cc1",
+  "cases": 29,
+  "consumers": "Unity LegacyConsentProjection (copy vectors.json byte for byte and check this sha256 before running it); the backend reference projection in test/elevenwardConsentMigration.test.js"
+}

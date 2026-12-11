@@ -1,0 +1,172 @@
+{
+  "client": "unity-2.0",
+  "title": "Unity: sign-in, a 2026.7 career (real core output), a Franchise save, slot listing",
+  "source": "PROVISIONAL (hand-built from the backend contract docs and real Unity core output in test/fixtures; Unity has no live services client yet). Replace with the L9 LocalBackend recording.",
+  "steps": [
+    {
+      "name": "sign in with Apple",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": "apple",
+            "usernameStatus": {
+              "$type": "string"
+            },
+            "leaderboardSharingEnabled": {
+              "$type": "boolean"
+            }
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{32,200}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "token": "accessToken"
+      }
+    },
+    {
+      "name": "upload a new Unity career on rules 2026.7",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/career-slots/0/sync",
+      "auth": "${token}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:u1}",
+        "snapshot": {
+          "$fixture": "../../fixtures/unity-career-ids.jsonl.gz#new-striker-instant@30"
+        },
+        "publishLeaderboard": true
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "slotIndex": 0,
+            "snapshot": {
+              "careerId": "124d2e91-606c-4ab2-a247-27d19a248c56",
+              "rulesVersion": "2026.7"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "the slot list returns it to Unity",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/career-slots",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "slots": {
+            "$length": 1,
+            "$each": {
+              "snapshot": {
+                "rulesVersion": "2026.7"
+              }
+            }
+          },
+          "withheldSlots": {
+            "$in": [
+              {
+                "$absent": true
+              },
+              []
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "a career-<hex> ID is refused with the re-identification reason",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/career-slots/1/sync",
+      "auth": "${token}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:u2}",
+        "snapshot": {
+          "$fixture": "../../fixtures/unity-careers-2026.6-2026.7.jsonl.gz#striker-poacher-professional@46"
+        },
+        "publishLeaderboard": false
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "reason": "career_id_requires_reid"
+        }
+      }
+    },
+    {
+      "name": "the played-match career never reaches a public board",
+      "as": "unity-2.0",
+      "method": "POST",
+      "path": "/leaderboards/submissions",
+      "auth": "${token}",
+      "body": {
+        "careerId": "124d2e91-606c-4ab2-a247-27d19a248c56"
+      },
+      "expect": {
+        "status": {
+          "$in": [
+            400,
+            422
+          ]
+        }
+      }
+    },
+    {
+      "name": "upload a Franchise save (exact core bytes)",
+      "as": "unity-2.0",
+      "method": "PUT",
+      "path": "/franchise-slots/0/sync",
+      "auth": "${token}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:f1}",
+        "snapshot": {
+          "$fixture": "../../fixtures/unity-franchise-2026.1-2026.4.jsonl.gz#rules1-created!source"
+        },
+        "sha256": {
+          "$fixture": "../../fixtures/unity-franchise-2026.1-2026.4.jsonl.gz#rules1-created!sha256"
+        },
+        "updatedAt": "2026-11-20T12:00:00.000Z"
+      },
+      "expect": {
+        "status": 200
+      }
+    },
+    {
+      "name": "Franchise slots are listed for a client that declares Franchise rules",
+      "as": "unity-2.0",
+      "method": "GET",
+      "path": "/franchise-slots",
+      "auth": "${token}",
+      "expect": {
+        "status": 200
+      }
+    }
+  ]
+}

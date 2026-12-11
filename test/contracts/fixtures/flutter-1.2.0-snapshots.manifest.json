@@ -1,0 +1,10 @@
+{
+  "fixture": "flutter-1.2.0-snapshots.jsonl.gz",
+  "sha256": "ae273097bbfde6a74e6e2128d5b8a16a15766cd650ea5b857ae7b785ad405f6b",
+  "uncompressedSha256": "0cc89c815124117b699a9abdd2337fd31e64cc176e7d0125c464e8c17ce4a55c",
+  "fixtures": 4,
+  "producer": "Flutter elevenward_core (CareerSnapshot.newCareer, WeeklySimulator.advance, CareerSnapshot.toJson) at the 1.2.0 release",
+  "flutterCommit": "caaabc4",
+  "generator": "flutter-snapshot-generator/bin/main.dart",
+  "regenerate": "git archive caaabc4 packages/elevenward_core into a scratch folder, copy flutter-snapshot-generator next to it, write pubspec.yaml from pubspec.template.yaml with CORE_PATH set to the scratch core, dart pub get --offline, dart run bin/main.dart <out.jsonl>, gzip -9n, then update both sha256 values here (the output is deterministic)"
+}

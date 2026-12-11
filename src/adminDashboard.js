@@ -21,7 +21,7 @@ export function renderAdminDashboard() {
     <div class="sidebar-footer"><span class="private-label">Private workspace</span><p>App data stays scoped to its source.</p></div>
   </aside>
   <div class="workspace">
-    <header class="topbar"><span>Studio / <span id="breadcrumb">All apps</span></span><span class="private-label">ADMIN</span></header>
+    <header class="topbar"><span>Studio / <span id="breadcrumb">All apps</span></span><span id="identity" class="private-label">ADMIN</span></header>
     <main id="main" tabindex="-1">
       <div class="page-header"><div><p class="eyebrow" id="page-eyebrow">Portfolio</p><h1 id="page-title">Studio overview</h1><p id="page-description">One workspace for your apps and games.</p></div><button id="refresh" type="button">Refresh data <span aria-hidden="true">↻</span></button></div>
       <div class="status-line"><p id="status" role="status" aria-live="polite">Loading workspace…</p></div>

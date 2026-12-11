@@ -208,9 +208,12 @@ try {
     message: "The match recap shows the wrong score.\n\nSteps:\r\n\tAdvance one match.",
     contactEmail: null,
     platform: "macos",
-    appVersion: "1.2.0",
+    appVersion: "2.0.0",
     supportCode: createHash("sha256").update(careers[0]).digest("hex").substring(0, 8).toUpperCase(),
-    diagnostics: { schemaVersion: 14, rulesVersion: "2026.5", contentVersion: "2026.4.0", syncState: "pending" },
+    diagnostics: {
+      schemaVersion: 14, rulesVersion: "2026.5", contentVersion: "2026.4.0", syncState: "pending",
+      engine: "unity", mode: "career", migrationCode: "InsufficientSpace",
+    },
   };
   const app = express();
   app.use(express.json());

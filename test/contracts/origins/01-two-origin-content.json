@@ -1,0 +1,58 @@
+{
+  "client": "flutter-1.2.0",
+  "title": "Both API hostnames serve the API; each manifest names content on the hostname it was asked through",
+  "source": "Flutter content_service.dart same-origin rule (content_service.dart:136-142 at caaabc4); ELEVENWARD_API_ORIGINS (docs/ELEVENWARD_OPERATIONS.md)",
+  "steps": [
+    {
+      "name": "legacy hostname: asset on the legacy hostname",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/content/manifest",
+      "host": "api.howethstudio.com",
+      "expect": {
+        "status": 200,
+        "body": {
+          "assets": {
+            "$each": {
+              "url": {
+                "$match": "^https://api\\.howethstudio\\.com/"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "current hostname: asset on the current hostname",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/content/manifest",
+      "host": "api.beopity.com",
+      "expect": {
+        "status": 200,
+        "body": {
+          "assets": {
+            "$each": {
+              "url": {
+                "$match": "^https://api\\.beopity\\.com/"
+              }
+            }
+          }
+        }
+      },
+      "capture": {
+        "assetPath": "urlPath:assets.0.url"
+      }
+    },
+    {
+      "name": "the object downloads through the current hostname",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "${assetPath}",
+      "host": "api.beopity.com",
+      "expect": {
+        "status": 200
+      }
+    }
+  ]
+}

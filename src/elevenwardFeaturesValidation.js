@@ -16,6 +16,21 @@ const text = (value, min, max) =>
   !/[\u0000-\u001f\u007f]/.test(value)
     ? value.trim()
     : null;
+
+const feedbackDiagnosticEnums = new Map([
+  ["engine", new Set(["flutter", "unity"])],
+  ["mode", new Set(["career", "franchise", "practice", "daily", "exhibition"])],
+  ["migrationCode", new Set([
+    "Committed", "AlreadyCommitted", "NoLegacyData", "SourceChanged", "SourceUnavailable",
+    "UnsupportedSchema", "CorruptSource", "InvalidRow", "DuplicateIdentity", "ContentUnavailable",
+    "ExistingUnityData", "ConflictingAttempt", "SecureUnavailable", "SecureRevoked", "Superseded",
+    "Interrupted", "InvalidCommit", "InsufficientSpace",
+  ])],
+]);
+const feedbackTextDiagnostics = new Set([
+  "rulesVersion", "contentVersion", "locale", "area", "errorCode", "syncState",
+]);
+
 export function validateFeedback(body) {
   if (
     !object(body) ||
@@ -51,29 +66,15 @@ export function validateFeedback(body) {
       : text(body.supportCode, 6, 32);
   if (!supportCode || !/^[A-Z0-9-]+$/.test(supportCode)) return null;
   const diagnostics = body.diagnostics ?? {};
-  if (
-    !object(diagnostics) ||
-    Object.keys(diagnostics).some(
-      (key) =>
-        ![
-          "schemaVersion",
-          "rulesVersion",
-          "contentVersion",
-          "locale",
-          "area",
-          "errorCode",
-          "syncState",
-        ].includes(key),
-    )
-  )
-    return null;
+  if (!object(diagnostics)) return null;
   for (const [key, value] of Object.entries(diagnostics)) {
-    if (
-      key === "schemaVersion"
-        ? !Number.isInteger(value) || value < 1 || value > 1000
-        : !text(value, 1, 64)
-    )
+    if (key === "schemaVersion") {
+      if (!Number.isInteger(value) || value < 1 || value > 1000) return null;
+    } else if (feedbackTextDiagnostics.has(key)) {
+      if (!text(value, 1, 64)) return null;
+    } else if (!feedbackDiagnosticEnums.get(key)?.has(value)) {
       return null;
+    }
   }
   return {
     submissionId: body.submissionId.toLowerCase(),

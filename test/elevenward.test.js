@@ -43,7 +43,7 @@ function syncBody(baseRevision = 0) {
     snapshot: {
       id: "33333333-3333-4333-8333-333333333333",
       schemaVersion: 2,
-      rulesVersion: "rules-1",
+      rulesVersion: "2026.1",
       contentVersion: "launch-1",
       difficulty: "balanced",
       seed: 42,
@@ -349,7 +349,7 @@ describe("Elevenward isolated API", () => {
       careerId: "33333333-3333-4333-8333-333333333333",
       position: "striker",
       difficulty: "balanced",
-      rulesVersion: "rules-1",
+      rulesVersion: "2026.3",
       aggregateMetrics: { seasons: 4, matches: 100, legacyScore: 32000, goals: 90, assists: 20, trophies: 2 },
       validationEvidence: { seed: 42, finalRevision: 300, snapshotChecksum: "a".repeat(64) }
     };
@@ -360,9 +360,9 @@ describe("Elevenward isolated API", () => {
     assert.equal((await posted.json()).alias, `striker Player ${createHash("sha256")
       .update(`${account.id}:33333333-3333-4333-8333-333333333333`).digest("hex").slice(0, 6).toUpperCase()}`);
 
-    const guestBoard = await fetch(`${origin}/v1/elevenward/leaderboards?position=striker&difficulty=balanced&rulesVersion=rules-1`);
+    const guestBoard = await fetch(`${origin}/v1/elevenward/leaderboards?position=striker&difficulty=balanced&rulesVersion=2026.3`);
     assert.equal(guestBoard.status, 401);
-    const board = await fetch(`${origin}/v1/elevenward/leaderboards?position=striker&difficulty=balanced&rulesVersion=rules-1`, { headers: auth });
+    const board = await fetch(`${origin}/v1/elevenward/leaderboards?position=striker&difficulty=balanced&rulesVersion=2026.3`, { headers: auth });
     assert.equal(board.status, 200);
     const body = await board.json();
     assert.match(body.notice, /no prizes/i);
@@ -563,7 +563,8 @@ describe("Elevenward isolated API", () => {
         headers: { authorization: "Bearer revenuecat-secret", "content-type": "application/json" },
         body: JSON.stringify(event)
       });
-      assert.equal(response.status, 202);
+      // RevenueCat treats every status other than 200 as a failed delivery.
+      assert.equal(response.status, 200);
       assert.equal((await response.json()).duplicate, duplicate);
     }
   });
@@ -585,7 +586,7 @@ describe("Elevenward isolated API", () => {
         }
       })
     });
-    assert.equal(accepted.status, 202);
+    assert.equal(accepted.status, 200);
 
     const mismatched = await fetch(`${origin}/v1/elevenward/webhooks/revenuecat`, {
       method: "POST",
@@ -649,9 +650,10 @@ describe("Elevenward isolated API", () => {
     assert.equal(operations.status, 200);
     const operationsBody = await operations.json();
     assert.equal(operationsBody.summary.publishedRelease, "2026.2.0");
+    // The moderation action from the username-report test above is audited too (migration 017).
     assert.deepEqual(
       operationsBody.actions.map((action) => action.action),
-      ["content_release_created", "content_release_published", "content_release_rollback"]
+      ["username_report_resolved", "content_release_created", "content_release_published", "content_release_rollback"]
     );
   });
 

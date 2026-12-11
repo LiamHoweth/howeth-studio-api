@@ -50,6 +50,27 @@ test("feedback allows reviewed diagnostics and rejects raw saves or tokens", () 
     null,
   );
 });
+
+test("feedback accepts fixed engine, mode and migration codes", () => {
+  for (const engine of ["flutter", "unity"]) {
+    for (const mode of ["career", "franchise", "practice", "daily", "exhibition"]) {
+      const diagnostics = { engine, mode, migrationCode: "InsufficientSpace" };
+      assert.deepEqual(validateFeedback({ ...feedback, diagnostics })?.diagnostics, diagnostics);
+    }
+  }
+  for (const diagnostics of [
+    { engine: "custom" },
+    { engine: " unity" },
+    { mode: "Player Name" },
+    { mode: "career\n" },
+    { migrationCode: "Database at /private/path" },
+    { migrationCode: 1 },
+    { migrationCode: "x".repeat(65) },
+  ]) {
+    assert.equal(validateFeedback({ ...feedback, diagnostics }), null);
+  }
+});
+
 test("feedback prose preserves paragraphs and tabs without relaxing metadata controls", () => {
   const message = "First line\n\nSecond paragraph\r\n\tObserved a wrong score.";
   assert.equal(validateFeedback({ ...feedback, message }).message, message);

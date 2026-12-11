@@ -8,7 +8,12 @@ import helmet from "helmet";
 import { adminDashboardCss, adminDashboardJs, renderAdminDashboard } from "./adminDashboard.js";
 import { createDatabase } from "./database.js";
 import { createElevenwardDatabase } from "./elevenwardDatabase.js";
+import { createElevenwardPvpRouters, pvpJsonError } from "./elevenwardPvpRoutes.js";
+import { maxReportBytes } from "./elevenwardPvpValidation.js";
 import { createElevenwardRouter } from "./elevenwardRoutes.js";
+import { createAlertSink } from "./elevenwardAlerts.js";
+import { createProviderRevocationWorker } from "./elevenwardDeletionWorker.js";
+import { createRevenueCatClient } from "./elevenwardRevenueCat.js";
 import { createProviderAuth } from "./providerAuth.js";
 import {
   assessCareerPlausibility,
@@ -93,9 +98,28 @@ export function createApp({
     GOOGLE_OAUTH_CLIENT_IDS: env.ELEVENWARD_GOOGLE_OAUTH_CLIENT_IDS
   }),
   elevenwardContentStore,
-  elevenwardContentSigner
+  elevenwardContentSigner,
+  elevenwardAlerts = createAlertSink({ env }),
+  elevenwardRevenueCat = createRevenueCatClient(env),
+  elevenwardRevocationWorker = createProviderRevocationWorker({
+    database: elevenwardDatabase,
+    providerAuth: elevenwardProviderAuth,
+    revenueCat: elevenwardRevenueCat,
+    alerts: elevenwardAlerts
+  }),
+  elevenwardImmediateRevocationMs = 3_000,
+  // Test seams for the readiness probe (see elevenwardHealth.js).
+  elevenwardHealth = {},
+  // Test seam: the staff sign-in clock (TOTP steps, lockouts).
+  elevenwardStaffNow = () => Date.now(),
+  // Test seam: the weekly-challenge replay verifier (default: the deployment-configured executable).
+  elevenwardReplayChallenge,
+  elevenwardPvpDatabase = elevenwardDatabase.pvp,
+  elevenwardRelayFetch
 } = {}) {
   const app = express();
+  app.locals.elevenward = { alerts: elevenwardAlerts, revocationWorker: elevenwardRevocationWorker };
+  const pvp = createElevenwardPvpRouters({ database: elevenwardPvpDatabase, env, relayFetch: elevenwardRelayFetch });
   const frontendOrigins = (env.FRONTEND_ORIGIN || "")
     .split(",")
     .map((origin) => origin.trim())
@@ -105,11 +129,20 @@ export function createApp({
   app.disable("x-powered-by");
   app.use(helmet());
   app.use(cors({ origin: frontendOrigins.length ? frontendOrigins : false }));
+  app.use([
+    "/v1/elevenward/pvp", "/v1/elevenward/admin/pvp", "/internal/elevenward/pvp"
+  ], express.json({ limit: maxReportBytes, inflate: false }), pvpJsonError);
   app.use("/api/v2/save-slots", express.json({ limit: "6mb" }));
   app.use("/v1/elevenward", express.json({ limit: "6mb" }));
   app.use(express.json({ limit: "64kb" }));
 
-  const apiLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 300, standardHeaders: "draft-8", legacyHeaders: false });
+  const apiLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 300,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    skip: (req) => /^\/v1\/elevenward\/pvp(?:\/|$)/i.test(req.baseUrl + req.path)
+  });
   const registrationLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 20, standardHeaders: "draft-8", legacyHeaders: false });
   const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false });
   const sensitiveLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 12, standardHeaders: "draft-8", legacyHeaders: false });
@@ -119,15 +152,28 @@ export function createApp({
   app.use("/v1/elevenward", apiLimiter);
   app.use("/v1/elevenward/auth", authLimiter);
   app.use("/v1/elevenward/account/deletion-confirm", sensitiveLimiter);
+  app.use("/v1/elevenward/staff/sessions", sensitiveLimiter);
   app.use("/v1/elevenward/leaderboard-reports", elevenwardReportLimiter);
+  app.use("/internal/elevenward/pvp", pvp.internal);
 
-  app.use("/v1/elevenward", createElevenwardRouter({
+  const elevenwardRouter = createElevenwardRouter({
     database: elevenwardDatabase,
     env,
     providerAuth: elevenwardProviderAuth,
+    alerts: elevenwardAlerts,
+    revocationWorker: elevenwardRevocationWorker,
+    immediateRevocationMs: elevenwardImmediateRevocationMs,
+    health: elevenwardHealth,
+    staffNow: elevenwardStaffNow,
+    pvp,
     ...(elevenwardContentStore ? { contentStore: elevenwardContentStore } : {}),
-    ...(elevenwardContentSigner ? { contentSigner: elevenwardContentSigner } : {})
-  }));
+    ...(elevenwardContentSigner ? { contentSigner: elevenwardContentSigner } : {}),
+    ...(elevenwardReplayChallenge ? { replayChallenge: elevenwardReplayChallenge } : {})
+  });
+  app.use("/v1/elevenward", elevenwardRouter);
+  // Per-person Elevenward staff identity (docs/ELEVENWARD_STAFF_IDENTITY.md), shared with the console below.
+  const elevenwardStaff = elevenwardRouter.staffAuth;
+  const ELEVENWARD_PRODUCT = "elevenward";
 
   async function requireInstallation(req, res, next) {
     try {
@@ -170,15 +216,49 @@ export function createApp({
     return res.status(401).json({ error: "Unauthorized" });
   }
 
-  function requireDashboard(req, res, next) {
+  function sharedDashboardCredential(req) {
     const basic = basicCredentials(req);
-    if (
+    return Boolean(
       basic && env.ADMIN_DASHBOARD_USER && env.ADMIN_DASHBOARD_PASSWORD &&
       secureEqual(basic.username, env.ADMIN_DASHBOARD_USER) &&
       secureEqual(basic.password, env.ADMIN_DASHBOARD_PASSWORD)
-    ) return next();
-    res.set("WWW-Authenticate", 'Basic realm="Beopity Studio Console", charset="UTF-8"');
-    return res.status(401).send("Authentication required");
+    );
+  }
+
+  // The console page opens with the shared studio credential (every app) or with an Elevenward staff
+  // session (the Elevenward workspace only: /api/v1/admin/* data routes stay on the shared credential).
+  async function requireDashboard(req, res, next) {
+    try {
+      if (sharedDashboardCredential(req)) {
+        req.consoleScope = "studio";
+        return next();
+      }
+      const staff = await elevenwardStaff.currentStaff(req);
+      if (staff) {
+        req.consoleScope = "elevenward_staff";
+        req.elevenwardStaff = staff;
+        res.set("Cache-Control", "no-store");
+        return next();
+      }
+      res.set("WWW-Authenticate", 'Basic realm="Beopity Studio Console", charset="UTF-8"');
+      return res.status(401).type("html").send(
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow">' +
+        "<title>Authentication required</title></head><body><main><h1>Authentication required</h1>" +
+        '<p>Elevenward staff: <a href="/v1/elevenward/staff/sign-in">sign in with your own account</a>.</p>' +
+        "</main></body></html>"
+      );
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  // Elevenward rows of the shared feedback inbox follow the staff break-glass rule: once a staff member
+  // exists, the shared credential no longer reads or changes them (the console uses
+  // /v1/elevenward/admin/feedback, which names the person in the audit trail). With STUDIO_DATABASE_URL these
+  // routes run as studio_app, which cannot see Elevenward rows at all (migration 019), so they never offer them.
+  async function sharedCredentialMayUseElevenwardFeedback() {
+    if (env.STUDIO_DATABASE_URL) return false;
+    return elevenwardStaff.breakGlassOpen();
   }
 
   app.get("/health", async (_req, res, next) => {
@@ -548,14 +628,21 @@ export function createApp({
       const status = ["new", "reviewed", "resolved"].includes(req.query.status) ? req.query.status : null;
       const requestedProduct = req.query.product;
       // Reject unknown filters rather than silently returning every app's inbox.
-      if (Object.keys(req.query).some(key => !["product", "status"].includes(key)) ||
-          (requestedProduct !== undefined && !adminApps.some(app => app.id === requestedProduct))) {
+      if (Object.keys(req.query).some(key => !["product", "status", "exclude"].includes(key)) ||
+          (requestedProduct !== undefined && !adminApps.some(app => app.id === requestedProduct)) ||
+          (req.query.exclude !== undefined && (req.query.exclude !== ELEVENWARD_PRODUCT || requestedProduct !== undefined))) {
         return res.status(400).json({ error: "Unknown app" });
       }
       const product = requestedProduct ?? null;
+      const elevenwardAllowed = await sharedCredentialMayUseElevenwardFeedback();
+      if (product === ELEVENWARD_PRODUCT && !elevenwardAllowed) {
+        return res.status(401).json({ error: "staff_sign_in_required", signIn: "/v1/elevenward/staff/sign-in" });
+      }
+      const excluded = product === null && (!elevenwardAllowed || req.query.exclude === ELEVENWARD_PRODUCT);
+      const filter = excluded ? { product, excludeProduct: ELEVENWARD_PRODUCT } : { product };
       const [summary, submissions] = await Promise.all([
-        database.getFeedbackSummary({ product }),
-        database.getFeedback({ status, product, limit: 100 })
+        database.getFeedbackSummary(filter),
+        database.getFeedback({ status, ...filter, limit: 100 })
       ]);
       return res.json({ summary, submissions });
     } catch (error) {
@@ -567,7 +654,9 @@ export function createApp({
     try {
       const status = req.body?.status;
       if (!["new", "reviewed", "resolved"].includes(status)) return res.status(400).json({ error: "Invalid feedback status" });
-      const updated = await database.updateFeedbackStatus(req.params.id, status);
+      const updated = await sharedCredentialMayUseElevenwardFeedback()
+        ? await database.updateFeedbackStatus(req.params.id, status)
+        : await database.updateFeedbackStatus(req.params.id, status, { excludeProduct: ELEVENWARD_PRODUCT });
       return updated ? res.json(updated) : res.status(404).json({ error: "Feedback not found" });
     } catch (error) {
       next(error);
@@ -594,9 +683,23 @@ export function createApp({
     }
   });
 
-  app.get("/api/v1/admin/apps", requireAdmin, (_req, res) => {
-    res.set("Cache-Control", "no-store");
-    res.json({ apps: adminApps });
+  // The app directory: every app for the shared studio credential; only Elevenward for a staff session.
+  app.get("/api/v1/admin/apps", async (req, res, next) => {
+    try {
+      res.set("Cache-Control", "no-store");
+      if (!bearerToken(req) && !basicCredentials(req)) {
+        const staff = await elevenwardStaff.currentStaff(req);
+        if (staff) {
+          return res.json({
+            apps: adminApps.filter(app => app.id === ELEVENWARD_PRODUCT),
+            session: { kind: "elevenward_staff", staff }
+          });
+        }
+      }
+      return requireAdmin(req, res, () => res.json({ apps: adminApps, session: { kind: "studio" } }));
+    } catch (error) {
+      return next(error);
+    }
   });
 
   app.get("/admin", requireDashboard, (_req, res) => {

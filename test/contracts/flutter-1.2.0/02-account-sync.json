@@ -1,0 +1,269 @@
+{
+  "client": "flutter-1.2.0",
+  "title": "Account: sign-in, career sync, conflict, consent, entitlements, sign-out",
+  "source": "Flutter 1.2.0 (caaabc4): elevenward_api.dart authenticateApple, account, careerSlotListing, syncCareer, manifest, feedback, analytics consent, entitlements, signOut; api_models.dart fromJson fields; snapshots from elevenward_core at caaabc4 (fixtures/flutter-1.2.0-snapshots.manifest.json)",
+  "steps": [
+    {
+      "name": "sign in with Apple",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/auth/apple",
+      "body": {
+        "identityToken": "header0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.${subject}",
+        "authorizationCode": "auth-code-0001",
+        "nonce": "nonce-0123456789abcdef"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "id": {
+              "$type": "string"
+            },
+            "alias": {
+              "$type": "string"
+            },
+            "provider": "apple",
+            "usernameStatus": {
+              "$type": "string"
+            },
+            "leaderboardSharingEnabled": {
+              "$type": "boolean"
+            }
+          },
+          "accessToken": {
+            "$match": "^[A-Za-z0-9_-]{32,200}$"
+          },
+          "expiresAt": {
+            "$match": "^\\d{4}-\\d\\d-\\d\\dT"
+          }
+        }
+      },
+      "capture": {
+        "token": "accessToken"
+      }
+    },
+    {
+      "name": "read the account",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "account": {
+            "provider": "apple"
+          },
+          "expiresAt": {
+            "$type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "empty slot list",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/career-slots",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "slots": {
+            "$length": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "first upload of a new career (slot 0)",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/career-slots/0/sync",
+      "auth": "${token}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:sync1}",
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-a@0"
+        },
+        "publishLeaderboard": false
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "slotIndex": 0,
+            "revision": {
+              "$type": "integer"
+            },
+            "checksum": {
+              "$type": "string"
+            },
+            "snapshot": {
+              "careerId": "6f1c2a4e-3b5d-4c7e-9a1b-2c3d4e5f6a7b",
+              "rulesVersion": "2026.5"
+            }
+          }
+        }
+      },
+      "capture": {
+        "rev1": "slot.revision"
+      }
+    },
+    {
+      "name": "same idempotency key replays the same result",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/career-slots/0/sync",
+      "auth": "${token}",
+      "body": {
+        "baseRevision": 0,
+        "idempotencyKey": "${uuid:sync1}",
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-a@0"
+        },
+        "publishLeaderboard": false
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "revision": "${rev1}"
+          }
+        }
+      }
+    },
+    {
+      "name": "upload three played weeks later",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/career-slots/0/sync",
+      "auth": "${token}",
+      "body": {
+        "baseRevision": "${rev1}",
+        "idempotencyKey": "${uuid:sync2}",
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-a@3"
+        },
+        "publishLeaderboard": false
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "slot": {
+            "slotIndex": 0,
+            "snapshot": {
+              "revision": 3
+            }
+          }
+        }
+      },
+      "capture": {
+        "rev2": "slot.revision"
+      }
+    },
+    {
+      "name": "a stale base revision is a conflict with the 1.2.0 conflict shape",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/career-slots/0/sync",
+      "auth": "${token}",
+      "body": {
+        "baseRevision": "${rev1}",
+        "idempotencyKey": "${uuid:sync3}",
+        "snapshot": {
+          "$fixture": "flutter-1.2.0-snapshots.jsonl.gz#flutter-a@0"
+        },
+        "publishLeaderboard": false
+      },
+      "expect": {
+        "status": 409,
+        "body": {
+          "conflict": {
+            "conflictId": {
+              "$type": "string"
+            },
+            "slotIndex": 0,
+            "remoteRevision": "${rev2}"
+          }
+        }
+      }
+    },
+    {
+      "name": "slot list shows the career",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/career-slots",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "slots": {
+            "$length": 1,
+            "$each": {
+              "slotIndex": 0,
+              "revision": "${rev2}",
+              "checksum": {
+                "$type": "string"
+              },
+              "snapshot": {
+                "revision": 3
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "analytics consent denial is stored",
+      "as": "flutter-1.2.0",
+      "method": "PUT",
+      "path": "/analytics/consent",
+      "auth": "${token}",
+      "body": {
+        "state": "denied",
+        "policyVersion": "2026-09"
+      },
+      "expect": {
+        "status": 200
+      }
+    },
+    {
+      "name": "entitlements",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/entitlements",
+      "auth": "${token}",
+      "expect": {
+        "status": 200,
+        "body": {
+          "entitlements": {
+            "$type": "array"
+          }
+        }
+      }
+    },
+    {
+      "name": "sign out",
+      "as": "flutter-1.2.0",
+      "method": "POST",
+      "path": "/auth/sign-out",
+      "auth": "${token}",
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "the token is dead after sign-out",
+      "as": "flutter-1.2.0",
+      "method": "GET",
+      "path": "/account",
+      "auth": "${token}",
+      "expect": {
+        "status": 401
+      }
+    }
+  ]
+}
